@@ -260,7 +260,7 @@ jobs:
           # and its real dependents always still recompiled, identically
           # with the flag on or off -- never a false skip) but NOT faster
           # here: the one crate that could show a benefit
-          # (ghd-platform, upstream of everything else edited by
+          # (then ghd-platform, upstream of everything else edited by
           # this probe) was ALREADY correctly skipped by Cargo's own
           # fingerprinting even without this flag, so there was nothing
           # left for mtime preservation to improve (fast 82s vs. 75s

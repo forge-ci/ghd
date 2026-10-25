@@ -41,10 +41,9 @@ except ImportError:  # pragma: no cover
 ROOT = Path(__file__).resolve().parents[2]
 ACTION = ROOT / "action.yml"
 
-# Host-branching lives only in the `platform-code` allowlist paths
-# (ci.toml's `[allow] platform-code`): `crates/private/ghd-platform/
-# src/platforms/**` and `src/ghd/platforms/**`. This
-# import re-uses the second one instead of calling `sys.platform` inline
+# Host-branching lives only in the `platform-code` allowlist path
+# (ci.toml's `[allow] platform-code`): `src/ghd/platforms/**` (Rust has
+# none; kernal-api owns host selection). This import re-uses it instead of calling `sys.platform` inline
 # — importing it never needs the `_native` extension to be built (see
 # that module's docstring).
 sys.path.insert(0, str(ROOT / "src"))

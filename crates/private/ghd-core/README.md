@@ -26,10 +26,10 @@ crate under `crates/private/` follows.
 - `[features]`, optional dependencies, or `#[cfg(feature = ...)]` —
   that's the public `ghd` amalgam's job.
 - Process exits, signal handling, locale negotiation.
-- Direct filesystem, network, or OS-facts I/O — that's
-  `ghd-platform`'s job. This crate reaches the OS in exactly one
-  way: `pub(crate) use ghd_platform as platform;`, then
-  `platform::host::*`. No `#[cfg(target_os = ...)]`, `#[cfg(windows)]`,
+- Hand-rolled filesystem, IPC, or OS-facts code — kernal-api owns
+  it. This crate reaches the OS only through kernal-api (`broker_v2`,
+  `platform::ipc`, `platform::executable`, `platform::process`,
+  `daemon_registration_v2`) and `std::env::consts::OS`. No `#[cfg(target_os = ...)]`, `#[cfg(windows)]`,
   `#[cfg(unix)]`, or `cfg!(...)` appears anywhere in this crate.
 
 ## Why this crate is load-bearing

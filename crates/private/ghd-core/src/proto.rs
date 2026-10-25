@@ -1,4 +1,5 @@
-//! Client↔daemon wire messages (protobuf bodies over loopback HTTP).
+//! Client↔daemon wire messages (protobuf, framed by `wire` over a broker v2
+//! backend connection).
 //!
 //! Field tags are stable: retire a tag with `reserved`, never reuse it.
 
@@ -62,4 +63,27 @@ pub struct GraphqlResponse {
     /// Non-empty when the call failed or the body carried `errors`.
     #[prost(string, tag = "3")]
     pub error: String,
+}
+
+/// One request on a backend connection (see `wire`): the route and its
+/// protobuf body.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Call {
+    /// `GET` or `POST`.
+    #[prost(string, tag = "1")]
+    pub method: String,
+    /// The route, e.g. `/v1/pr/view`.
+    #[prost(string, tag = "2")]
+    pub path: String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub body: Vec<u8>,
+}
+
+/// The daemon's answer to one [`Call`]: an HTTP-style status and the body.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Reply {
+    #[prost(uint32, tag = "1")]
+    pub status: u32,
+    #[prost(bytes = "vec", tag = "2")]
+    pub body: Vec<u8>,
 }

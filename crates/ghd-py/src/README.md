@@ -44,7 +44,7 @@ daemon answers, `ghd-core`'s client spawns the `ghd` binary (from
 
 ## Why it matters for latency
 
-A Python caller such as `pr_merge_watch` gets one loopback HTTP/1.1
+A Python caller such as `pr_merge_watch` gets one broker v2 local-socket
 request per read with no subprocess and no async runtime in its
 process. A warm read is answered from the daemon's cache.
 

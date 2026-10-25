@@ -21,14 +21,16 @@ compile under both of `ci.toml`'s `[rust] ship` feature sets (`[]` and
 ## What's tested here
 
 - `version_banner_is_reexported_and_names_ghd` — `ghd::version_banner()`
-  starts with `"ghd "` (proves the `ghd-core` → `ghd-platform` chain
-  reaches a value through the amalgam).
+  starts with `"ghd "` (proves the `ghd-core` chain reaches a value
+  through the amalgam).
 - `client_surface_is_reexported` — `ghd::fields::PR_FIELDS` contains
-  `"state"` and `ghd::endpoint::parse("1 t")` succeeds.
+  `"state"`, `ghd::service::SERVICE` is `"ghd"`, and
+  `ghd::wire::write_frame` frames an empty `ghd::proto::Reply` as
+  `[0, 0, 0, 0]`.
 - Under `--features daemon` only (`#[cfg(feature = "daemon")]`):
   `daemon_feature_reexports_run_daemon` — `ghd::run_daemon` exists with
   type `fn() -> std::io::Result<()>`. It is never called: running it
-  would bind a port and need a GitHub token.
+  would bind the broker v2 socket and need a GitHub token.
 
 No test here touches the network or starts a daemon.
 

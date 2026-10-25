@@ -1,17 +1,18 @@
 # `crates/private/ghd-core/src/`
 
-Everything on the caller's side of the loopback daemon. No async
+Everything on the caller's side of the ghd broker v2 daemon. No async
 runtime and no TLS live here, so a warm `ghd` invocation costs one
-loopback round trip.
+owner-private local-socket round trip (~11 ms measured, cached read).
 
 ## Files
 
 | File | What it owns |
 |---|---|
-| `lib.rs` | Module index, `pub(crate) use ghd_platform as platform;`, and `version_banner()` (`ghd <version> (<os>)`). |
-| `proto.rs` | prost messages: `PrViewRequest { owner, repo, number, fields }` and `PrViewResponse { json, source, error }`. Tags are stable — retire with `reserved`, never reuse. |
-| `endpoint.rs` | `Endpoint { port, token }`; `state_dir()`, `parse()`, `read()`, `write()` for `<state dir>/endpoint` (`port token`), written owner-private. |
-| `client.rs` | `call(method, path, body)`: one std `TcpStream` HTTP/1.1 request with the bearer token; `parse_response()` (Content-Length or chunked). Starts the daemon when nothing answers or the token is rejected (401). |
+| `lib.rs` | Module index and `version_banner()` (`ghd <version> (<os>)`, `<os>` from `std::env::consts::OS`). |
+| `proto.rs` | prost messages: `Call { method, path, body }` / `Reply { status, body }` (the wire envelope), `PrViewRequest { owner, repo, number, fields }` and `PrViewResponse { json, source, error }`. Tags are stable — retire with `reserved`, never reuse. |
+| `wire.rs` | One length-prefixed (u32 LE) protobuf frame each way per connection: `Call` out, `Reply` back. |
+| `service.rs` | `SERVICE = "ghd"`, `VERSION`, `runtime_dir()` (kernal-api's owner-private broker v2 runtime dir), `register()` (best-effort v2 service definition). |
+| `client.rs` | `call(method, path, body)`: `kernal_api::broker_v2::connect("ghd", "ghd", VERSION, ..)` (via a bound v2 broker if one exists, else the published identity), one `Call`/`Reply` exchange. Starts the daemon when nothing answers. |
 | `cli.rs` | `run(args)` for every subcommand except `daemon`; `parse_pr_view()`, `pr_view_request()`, `owner_repo_from_url()`, `USAGE`. |
 | `fields.rs` | `PR_FIELDS` (the 20 `gh pr view --json` scalars ghd answers) and `valid_name()` (safe owner/repo names). |
 
@@ -22,10 +23,11 @@ loopback round trip.
    get-url origin` (`git@`, `https://` and `ssh://` GitHub forms).
 2. `cli::pr_view_request` encodes it and `client::call("POST",
    "/v1/pr/view", ...)` sends it.
-3. If the endpoint file is missing, the daemon does not answer, or it
-   answers 401, `client` takes `<state dir>/start.lock`, rechecks
-   `/v1/health`, spawns `ghd daemon` detached (stdout/stderr to
-   `daemon.log`), and waits up to 5 s for it to become healthy.
+3. If no daemon answers, `client` takes `ghd-start.lock` in the
+   runtime dir, reconnects, else launches `ghd daemon` detached via
+   `kernal_api::platform::process::spawn_sync_daemon` (log:
+   `ghd-daemon.log` in the runtime dir), and waits up to 5 s for it to
+   publish its identity (cold call ~0.24 s measured).
 4. The reply is decoded; a non-empty `error` becomes an `io::Error`.
    `GHD_DEBUG` prints the `source` (`fresh`/`revalidated`/`fetched`).
 
@@ -41,16 +43,17 @@ the other way round.
 
 ## Dependency direction
 
-`ghd-core → ghd-platform`. OS access (state dir, private files,
-detached spawn, exe suffix) goes only through `crate::platform::*`.
-Depends on `anyhow` and `prost`; never on `ghd-daemon` or kernal-api.
+`ghd-core → kernal-api`. OS access (runtime dir, local socket, identity,
+executable lookup, detached spawn) goes only through kernal-api's
+`broker_v2` and `platform::*`. Also depends on `anyhow` and `prost`;
+never on `ghd-daemon`. No async runtime runs here.
 
 ## Testing
 
-Unit tests sit in `#[cfg(test)] mod tests` in `lib.rs`, `endpoint.rs`,
-`client.rs`, `cli.rs` and `fields.rs` (`ghd-core:lib` in `ci.toml`).
+Unit tests sit in `#[cfg(test)] mod tests` in `lib.rs`, `wire.rs`,
+`cli.rs`, `graphql.rs` and `fields.rs` (`ghd-core:lib` in `ci.toml`).
 None touch the network: argument parsing takes an injectable
-default-repo function, and response parsing works on byte strings.
+default-repo function, and framing works on byte buffers.
 
 ```bash
 soldr cargo test -p ghd-core --locked

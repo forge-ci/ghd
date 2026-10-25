@@ -6,7 +6,6 @@ members = [
     "crates/ghd-py",
     "crates/private/ghd-core",
     "crates/private/ghd-daemon",
-    "crates/private/ghd-platform",
 ]
 
 [workspace.package]
@@ -22,7 +21,7 @@ anyhow = "1"
 # Exact pins (obs-rust #2056 convention): behaviour cannot drift under a
 # lockfile refresh. kernal-api is the only async/HTTP/JSON facade; no crate
 # here names tokio, reqwest, hyper or serde directly.
-kernal-api = { version = "=0.1.31", features = ["http-client", "http-server", "json", "secure-random"] }
+kernal-api = { version = "=0.1.32", features = ["http-client", "json", "broker-v2", "daemon-registration-v2"] }
 prost = { version = "=0.14.1", default-features = false, features = ["derive", "std"] }
 pyo3 = { version = "0.29.2", features = ["extension-module", "abi3-py310"] }
 
@@ -80,3 +79,8 @@ targets = [
 # `soldr ci-test` discover it.
 [workspace.metadata.dylint]
 libraries = [{ path = "dylints/platform_boundary" }]
+
+# TEMPORARY (migration-only): build against the unreleased kernal-api 0.1.32
+# until it is on crates.io. Must not reach main.
+[patch.crates-io]
+kernal-api = { path = "../../kernal-api2" }

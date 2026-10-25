@@ -20,12 +20,12 @@ instead of graduating on its own).
 
 | Crate | What it owns |
 |---|---|
-| `ghd-core` | The caller's side of the daemon: `proto` (protobuf messages), `endpoint` (port/token file), `client` (std-only loopback HTTP/1.1, auto-start), `cli` (`ghd pr view`, `ghd stats`), `fields` (the answerable `--json` names / GraphQL allowlist). No runtime, no TLS. |
-| `ghd-daemon` | The long-lived side: `server` (loopback routes over a per-PR cache: `fresh` → `revalidated` → `fetched`) and `upstream` (REST ETag sentinels, batched alias-merged GraphQL). Built only on kernal-api. |
-| `ghd-platform` | The host-platform facade: one `cfg_select!` selector, a cfg-free surface (`host`, `fs`, `process`), native code confined to `src/platforms/**`. |
+| `ghd-core` | The caller's side of the daemon: `proto` (protobuf messages incl. `Call`/`Reply`), `wire` (length-prefixed framing), `service` (service name, version, runtime dir, v2 registration), `client` (kernal-api broker v2 connect, auto-start), `cli` (`ghd pr view`, `ghd stats`), `fields` (the answerable `--json` names / GraphQL allowlist). No runtime, no TLS. |
+| `ghd-daemon` | The long-lived side: `server` (a broker v2 backend on an owner-private local socket; routes over a per-PR cache: `fresh` → `revalidated` → `fetched`) and `upstream` (REST ETag sentinels, batched alias-merged GraphQL). Built only on kernal-api. |
 
 Dependency direction inside this directory: `ghd-daemon → ghd-core →
-ghd-platform`. Never the reverse.
+kernal-api`. Never the reverse. There is no platform crate: kernal-api
+owns every host mechanic.
 
 ## Rules every crate here follows
 
@@ -39,9 +39,9 @@ ghd-platform`. Never the reverse.
   with a lib harness and zero tests is a precheck finding — an empty
   harness proves nothing).
 - No `#[cfg(target_os = ...)]` / `#[cfg(windows)]` / `#[cfg(unix)]` /
-  `cfg!(...)` anywhere except inside `ghd-platform`'s own
-  `src/platforms/**` (and the one selector in its `lib.rs`). Everything
-  else reaches the OS via `ghd-platform`'s facade.
+  `cfg!(...)` / `cfg_select!` anywhere (`ci.toml`'s `platform-selector =
+  ""`). OS access goes through kernal-api's `broker_v2` and
+  `platform::*` APIs, which own the only host selector.
 - Async, HTTP and JSON only through kernal-api; no crate here names
   tokio, reqwest or hyper.
 

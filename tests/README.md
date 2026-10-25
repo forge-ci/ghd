@@ -15,8 +15,7 @@ Python-side test suite. Picked up by `pytest` per the configuration in
 ## What lives in `crates/*/tests/` instead
 
 - Pure Rust unit tests live alongside the code under
-  `#[cfg(test)] mod tests` (`ghd-core`, `ghd-daemon`,
-  `ghd-platform`).
+  `#[cfg(test)] mod tests` (`ghd-core`, `ghd-daemon`).
 - Rust integration tests live under `crates/template/tests/api/` and
   `crates/ghd-cli/tests/cli/`.
 

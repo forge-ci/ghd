@@ -10,8 +10,8 @@ bundled `ghd` binary; this module only talks to it.
 ## Why it exists
 
 Python tools such as `pr_merge_watch` read PR state constantly. Going
-through the extension means a read is one loopback HTTP round trip from
-inside the Python process — no `gh`/`ghd` subprocess per call.
+through the extension means a read is one owner-private local-socket round trip
+from inside the Python process — no `gh`/`ghd` subprocess per call.
 
 ## Responsibilities
 

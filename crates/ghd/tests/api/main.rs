@@ -9,7 +9,10 @@ fn version_banner_is_reexported_and_names_ghd() {
 #[test]
 fn client_surface_is_reexported() {
     assert!(ghd::fields::PR_FIELDS.contains(&"state"));
-    assert!(ghd::endpoint::parse("1 t").is_ok());
+    assert_eq!(ghd::service::SERVICE, "ghd");
+    let mut frame = Vec::new();
+    ghd::wire::write_frame(&mut frame, &ghd::proto::Reply::default()).expect("frame");
+    assert_eq!(frame, [0, 0, 0, 0]);
 }
 
 #[cfg(feature = "daemon")]

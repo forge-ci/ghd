@@ -7,8 +7,8 @@
 //! only two feature sets this crate is ever compiled or tested with; both
 //! are exercised by `tests/api/main.rs`.
 //!
-//! - default: the client side (`ghd-core`): protocol, endpoint discovery,
-//!   the loopback client and the gh-compatible CLI.
+//! - default: the client side (`ghd-core`): protocol, framing, the broker v2
+//!   client and the gh-compatible CLI.
 //! - `daemon`: adds `ghd-daemon`, the cache/batcher/GitHub side. The `ghd`
 //!   binary needs it; a library caller that only talks to a running
 //!   daemon does not.
@@ -16,7 +16,7 @@
 //! `#[cfg(feature = "daemon")]` only decides whether a name exists, never
 //! what it does.
 
-pub use ghd_core::{cli, client, endpoint, fields, proto, version_banner};
+pub use ghd_core::{cli, client, fields, proto, service, version_banner, wire};
 
 #[cfg(feature = "daemon")]
 pub use ghd_daemon::run as run_daemon;

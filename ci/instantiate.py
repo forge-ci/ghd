@@ -81,8 +81,6 @@ EXCLUDE_DIR_NAMES = frozenset(
 _COMPOUND_ORDER = [
     "ghd",
     "ghd",
-    "ghd-platform",
-    "ghd_platform",
     "ghd-core",
     "ghd_core",
     "ghd-daemon",
@@ -264,10 +262,6 @@ def _rename_paths(out_dir: Path, kebab: str, snake: str) -> None:
     # Deepest-first so a parent rename never invalidates a child Path
     # object still pointing at the pre-rename name.
     dir_renames = {
-        out_dir / "crates" / "private" / "ghd-platform": out_dir
-        / "crates"
-        / "private"
-        / f"{kebab}-platform",
         out_dir / "crates" / "private" / "ghd-daemon": out_dir
         / "crates"
         / "private"

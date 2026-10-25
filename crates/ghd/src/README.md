@@ -15,7 +15,7 @@ crate is compiled and unit-tested exactly once.
 ## The re-exports
 
 ```rust
-pub use ghd_core::{cli, client, endpoint, fields, proto, version_banner};
+pub use ghd_core::{cli, client, fields, proto, service, version_banner, wire};
 
 #[cfg(feature = "daemon")]
 pub use ghd_daemon::run as run_daemon;
@@ -24,14 +24,15 @@ pub use ghd_daemon::run as run_daemon;
 - Always present (client side, from `ghd-core`):
   - `cli` — the gh-compatible command surface (`cli::run`,
     `cli::pr_view_request`, `cli::parse_pr_view`, `cli::USAGE`).
-  - `client` — `client::call(method, path, body)`: one std-only
-    loopback HTTP/1.1 call that starts the daemon if none answers.
-  - `endpoint` — the `<state dir>/endpoint` file (`port token`).
+  - `client` — `client::call(method, path, body)`: one kernal-api
+    broker v2 call that starts the daemon if none answers.
   - `fields` — `PR_FIELDS` and `valid_name`, the GraphQL allowlist.
-  - `proto` — `PrViewRequest` / `PrViewResponse`.
+  - `proto` — `Call` / `Reply`, `PrViewRequest` / `PrViewResponse`.
+  - `service` — `SERVICE`, `VERSION`, `runtime_dir()`, `register()`.
+  - `wire` — length-prefixed protobuf framing.
   - `version_banner()` — `ghd <version> (<os>)`.
 - Only with the `daemon` feature (from `ghd-daemon`):
-  - `run_daemon()` — run the loopback server until it exits.
+  - `run_daemon()` — run the broker v2 backend until it exits.
 
 ## Why the only `cfg` is on a `pub use`
 

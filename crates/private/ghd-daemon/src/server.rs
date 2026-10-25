@@ -1,4 +1,9 @@
-//! The daemon: loopback HTTP routes over a per-PR cache.
+//! The daemon: a kernal-api broker v2 backend serving routes over a per-PR
+//! cache.
+//!
+//! It binds the owner-private endpoint a broker assigned (or, started
+//! directly, `broker_v2::backend_endpoint("ghd")`), publishes it where a
+//! broker and clients look, and answers one framed `Call` per connection.
 //!
 //! A read is answered, cheapest first, from:
 //! 1. `fresh`: validated within the fresh window (2 s, `GHD_FRESH_MS`), no upstream call at all;
@@ -10,17 +15,20 @@
 
 use crate::graphql as gql;
 use crate::upstream::{Fields, Upstream};
-use ghd_core::endpoint::{self, Endpoint};
 use ghd_core::fields;
-use ghd_core::proto::{GraphqlRequest, GraphqlResponse, PrViewRequest, PrViewResponse};
-use kernal_api::async_engine::{Mutex, RuntimeBuilder};
-use kernal_api::http_server::{self, Request, Response, Server};
+use ghd_core::proto::{
+    Call, GraphqlRequest, GraphqlResponse, PrViewRequest, PrViewResponse, Reply,
+};
+use ghd_core::service::{self, SERVICE};
+use ghd_core::wire;
+use kernal_api::async_engine::{Mutex, RuntimeBuilder, RuntimeHandle};
+use kernal_api::broker_v2::{self, BrokerLaunch};
 use kernal_api::json::{self, Layout, Value};
-use kernal_api::random::SecureRandom;
+use kernal_api::platform::executable;
+use kernal_api::platform::ipc::{Endpoint, Listener, Stream};
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -55,7 +63,6 @@ type GraphqlSlot = Arc<Mutex<Option<(Vec<u8>, Instant)>>>;
 const GRAPHQL_CACHE_MAX: usize = 4096;
 
 struct State {
-    token: String,
     upstream: Arc<Upstream>,
     cache: Mutex<HashMap<(String, String, u64), Slot>>,
     graphql: Mutex<HashMap<Vec<u8>, GraphqlSlot>>,
@@ -67,17 +74,27 @@ struct State {
 
 pub fn run() -> io::Result<()> {
     let gh_token = github_token()?;
+    let address = match BrokerLaunch::from_env() {
+        Some(launch) => launch.endpoint().to_owned(),
+        None => broker_v2::backend_endpoint(SERVICE).map_err(service::to_io)?,
+    };
+    let endpoint = Endpoint::new(address.clone())?;
+    endpoint.ensure_owner_private_parent()?;
+    if endpoint.is_stale() {
+        endpoint.retire()?;
+    }
+    // A live daemon already owns the endpoint: binding fails and this one exits.
+    let listener = Listener::bind_owner_only(&endpoint)?;
+    // Best effort: without a definition a broker cannot route `ghd`, but
+    // clients still reach this daemon through its published identity.
+    if let Err(e) = executable::current_image().and_then(|exe| service::register(&exe)) {
+        eprintln!("ghd daemon: v2 service definition not installed: {e}");
+    }
+    let _publication = broker_v2::publish(SERVICE, &address, None).map_err(service::to_io)?;
+    eprintln!("ghd daemon listening on {address}");
     let runtime = RuntimeBuilder::multi_thread().enable_all().build()?;
     runtime.run(async move {
-        let server = Server::bind(
-            SocketAddr::from(([127, 0, 0, 1], 0)),
-            http_server::Limits::default(),
-        )
-        .await?;
-        let port = server.local_addr()?.port();
-        let token = new_token().await?;
         let state = Arc::new(State {
-            token: token.clone(),
             upstream: Arc::new(Upstream::new(gh_token, BATCH_WINDOW)?),
             cache: Mutex::new(HashMap::new()),
             graphql: Mutex::new(HashMap::new()),
@@ -86,25 +103,44 @@ pub fn run() -> io::Result<()> {
             fresh: AtomicU64::new(0),
             started: Instant::now(),
         });
-        endpoint::write(&Endpoint { port, token })?;
-        eprintln!("ghd daemon listening on 127.0.0.1:{port}");
-        server
-            .serve(move |request| {
-                let state = Arc::clone(&state);
-                async move { route(&state, request).await }
-            })
+        let handle = RuntimeHandle::current().map_err(|e| io::Error::other(e.to_string()))?;
+        kernal_api::async_engine::launch_blocking(move || accept_loop(&listener, &state, &handle))
             .await
+            .map_err(|e| io::Error::other(e.to_string()))?
     })
 }
 
-async fn new_token() -> io::Result<String> {
-    let random = SecureRandom::new(1, Duration::from_secs(10))
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let bytes = random
-        .bytes(16)
-        .await
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+/// Blocking accept loop: one thread per connection reads its `Call`, routes
+/// it on the async runtime and writes the `Reply`.
+fn accept_loop(listener: &Listener, state: &Arc<State>, handle: &RuntimeHandle) -> io::Result<()> {
+    loop {
+        let stream = listener.accept()?;
+        let state = Arc::clone(state);
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = serve_connection(stream, state, &handle) {
+                eprintln!("ghd daemon: connection failed: {e}");
+            }
+        });
+    }
+}
+
+fn serve_connection(
+    mut stream: Stream,
+    state: Arc<State>,
+    handle: &RuntimeHandle,
+) -> io::Result<()> {
+    let call: Call = wire::read_frame(&mut stream)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    handle
+        .launch(async move {
+            let _ = tx.send(route(&state, &call).await);
+        })
+        .detach();
+    let reply = rx
+        .recv()
+        .map_err(|_| io::Error::other("route task dropped its reply"))?;
+    wire::write_frame(&mut stream, &reply)
 }
 
 fn github_token() -> io::Result<String> {
@@ -127,33 +163,31 @@ fn github_token() -> io::Result<String> {
     Ok(token)
 }
 
-async fn route(state: &State, request: Request) -> Response {
-    let authorized = request
-        .header("authorization")
-        .is_some_and(|v| v == format!("Bearer {}", state.token).as_bytes());
-    if !authorized {
-        return text(401, "unauthorized");
-    }
-    match (request.method(), request.path()) {
+async fn route(state: &State, call: &Call) -> Reply {
+    match (call.method.as_str(), call.path.as_str()) {
         ("GET", "/v1/health") => text(200, "ok"),
         ("GET", "/v1/stats") => stats(state),
-        ("POST", "/v1/pr/view") => pr_view(state, request.body()).await,
-        ("POST", "/v1/graphql") => graphql(state, request.body()).await,
+        ("POST", "/v1/pr/view") => pr_view(state, &call.body).await,
+        ("POST", "/v1/graphql") => graphql(state, &call.body).await,
         _ => text(404, "no such route"),
     }
 }
 
-fn text(status: u16, body: &str) -> Response {
-    Response::new(status, body.as_bytes().to_vec()).unwrap_or_default()
+fn text(status: u32, body: &str) -> Reply {
+    Reply {
+        status,
+        body: body.as_bytes().to_vec(),
+    }
 }
 
-fn reply(status: u16, message: &PrViewResponse) -> Response {
-    Response::new(status, message.encode_to_vec())
-        .and_then(|r| r.with_header("content-type", "application/x-protobuf"))
-        .unwrap_or_default()
+fn reply(status: u32, message: &PrViewResponse) -> Reply {
+    Reply {
+        status,
+        body: message.encode_to_vec(),
+    }
 }
 
-fn failure(status: u16, error: String) -> Response {
+fn failure(status: u32, error: String) -> Reply {
     reply(
         status,
         &PrViewResponse {
@@ -163,7 +197,7 @@ fn failure(status: u16, error: String) -> Response {
     )
 }
 
-async fn pr_view(state: &State, body: &[u8]) -> Response {
+async fn pr_view(state: &State, body: &[u8]) -> Reply {
     let Ok(req) = PrViewRequest::decode(body) else {
         return failure(400, "malformed request".into());
     };
@@ -267,13 +301,14 @@ async fn read(
     Ok((fields, "fetched"))
 }
 
-fn graphql_reply(status: u16, message: &GraphqlResponse) -> Response {
-    Response::new(status, message.encode_to_vec())
-        .and_then(|r| r.with_header("content-type", "application/x-protobuf"))
-        .unwrap_or_default()
+fn graphql_reply(status: u32, message: &GraphqlResponse) -> Reply {
+    Reply {
+        status,
+        body: message.encode_to_vec(),
+    }
 }
 
-fn graphql_answer(json: Vec<u8>, source: &str) -> Response {
+fn graphql_answer(json: Vec<u8>, source: &str) -> Reply {
     let error = gql::errors(&json).unwrap_or_default();
     graphql_reply(
         200,
@@ -285,7 +320,7 @@ fn graphql_answer(json: Vec<u8>, source: &str) -> Response {
     )
 }
 
-async fn graphql(state: &State, body: &[u8]) -> Response {
+async fn graphql(state: &State, body: &[u8]) -> Reply {
     let failed = |status, error: String| {
         graphql_reply(
             status,
@@ -337,7 +372,7 @@ async fn graphql(state: &State, body: &[u8]) -> Response {
     }
 }
 
-fn stats(state: &State) -> Response {
+fn stats(state: &State) -> Reply {
     let c = &state.upstream.counters;
     let n = |v: &AtomicU64| Value::Unsigned(v.load(Ordering::Relaxed));
     let mut doc = BTreeMap::new();
@@ -363,9 +398,7 @@ fn stats(state: &State) -> Response {
         Value::Signed(c.core_remaining.load(Ordering::Relaxed)),
     );
     match json::encode(&Value::Object(doc), Layout::Pretty) {
-        Ok(body) => Response::new(200, body)
-            .and_then(|r| r.with_header("content-type", "application/json"))
-            .unwrap_or_default(),
+        Ok(body) => Reply { status: 200, body },
         Err(e) => text(500, &e.to_string()),
     }
 }

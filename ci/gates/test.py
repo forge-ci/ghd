@@ -3,8 +3,8 @@
 Two steps:
 
 1. `soldr cargo test --workspace --locked` — every declared Rust test
-   binary (`ci.toml`'s `[rust.tests].binaries`): the `ghd-core`,
-   `ghd-platform`, and `ghd-daemon` unit harnesses, plus the
+   binary (`ci.toml`'s `[rust.tests].binaries`): the `ghd-core` and
+   `ghd-daemon` unit harnesses, plus the
    `template:test:api` and `ghd-cli:test:cli` integration targets.
 2. `uv sync --frozen` — installs the project itself through the real PEP
    517 backend (`build-backend = "soldr"`), which builds the `_native`

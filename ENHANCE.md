@@ -21,11 +21,11 @@ When growing the scaffold, the load-bearing decisions are:
   Keep the wrapper thin: each function should be a near-1:1 reflection
   of the underlying `_native` call, with type annotations and a
   one-line docstring.
-- **A host-specific check** (Python OR Rust) → the platform facade,
-  never inline. Python: `src/ghd/platforms/`.
-  Rust: `crates/private/ghd-platform/src/platforms/**`, reached
-  via `crate::platform::*`. See `ci.toml`'s `[allow] platform-selector`
-  / `platform-code` — these are the only two allowed locations.
+- **A host-specific check** → never inline. Python:
+  `src/ghd/platforms/`. Rust: none in this repo — use (or add to)
+  kernal-api's `platform::*` / `broker_v2` APIs, which own the only
+  selector. See `ci.toml`'s `[allow] platform-selector = ""` /
+  `platform-code`.
 - **Native Rust boundary** → `crates/ghd-py/src/lib.rs`. PyO3
   decorators belong here, not in `ghd-core`.
 - **CI logic** → `ci/gates/<name>.py`. Never in workflow YAML (there

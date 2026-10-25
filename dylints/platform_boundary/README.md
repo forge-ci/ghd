@@ -5,6 +5,14 @@ enforces the `platforms/` facade boundary described in the template's
 `CLAUDE.md` rule 8 and `ci.toml`'s `[allow] platform-selector` /
 `platform-code`:
 
+**Current state:** the `ghd-platform` crate has been deleted and ghd has
+no Rust platform bindings of its own — kernal-api owns every OS mechanic
+and the only host selector. `ci.toml`'s `platform-selector` is now `""`,
+so the lint denies host selection and native platform paths in **every**
+ghd crate; there is no exempt selector file or `platforms/**` tree. The
+bullets below describe the original boundary (kept because the RED →
+GREEN evidence further down was captured against it):
+
 - **`crates/private/ghd-platform/src/lib.rs`** is the ONLY source
   file in the workspace allowed to select the host platform: `#[cfg]`,
   `#[cfg_attr]`, `cfg!(...)`, and `cfg_select!` naming any of the ten host

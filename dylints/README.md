@@ -50,7 +50,7 @@ comment for how the current pin was verified.
 
 | Library | What it bans | Docs |
 |---|---|---|
-| [`platform_boundary/`](./platform_boundary/README.md) | Host-platform `#[cfg]`/`#[cfg_attr]`/`cfg!`/`cfg_select!` and native platform paths (`std::os::*`, `libc::`, `windows_sys::`) outside `ghd-platform`'s selector file and `platforms/**` trees | its own README |
+| [`platform_boundary/`](./platform_boundary/README.md) | Host-platform `#[cfg]`/`#[cfg_attr]`/`cfg!`/`cfg_select!` and native platform paths (`std::os::*`, `libc::`, `windows_sys::`) anywhere in a ghd crate (the `ghd-platform` selector crate is gone; kernal-api owns the only selector) | its own README |
 
 ## Where this runs
 

@@ -40,10 +40,10 @@ in both directions.
 7. **`build` is the only fatal gate.** A failing build halts the rest
    of the run because every downstream gate would produce noise
    against an uncompiled tree.
-8. **Host checks (`sys.platform`/`os.name`/`cfg(target_os)`) live in
-   exactly two places**: `src/ghd/platforms/` (Python)
-   and `crates/private/ghd-platform/src/platforms/**` plus its one
-   `cfg_select!` selector (Rust). Nowhere else — see `ci.toml`'s `[allow]
+8. **Host checks (`sys.platform`/`os.name`/`cfg(target_os)`)**: Python's
+   live only in `src/ghd/platforms/`. Rust's live nowhere in this
+   repo — kernal-api (`broker_v2`, `platform::*`) owns every OS
+   mechanic and the only `cfg_select!`. Nowhere else — see `ci.toml`'s `[allow]
    platform-selector` / `platform-code`.
 
 ## CI status on this branch
@@ -182,8 +182,7 @@ is about to run, write it as a hook.
 - `crates/ghd-py` — `PyO3` `_native` extension crate
 - `crates/private/` — `publish = false` crates, each compiled and
   tested exactly once: `ghd-core` (domain logic),
-  `ghd-daemon` (an optional feature, as a crate),
-  `ghd-platform` (the host facade)
+  `ghd-daemon` (the broker v2 backend, an optional feature as a crate)
 - `src/ghd/` — Python package: bindings, package
   metadata, `platforms/` (host facade)
 - `ci/` — automation (see `ci/README.md`)

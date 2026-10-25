@@ -1,4 +1,4 @@
-error: host-platform selection outside the ghd-platform boundary: direct concrete-tree reference `platform_imp`; the only allowed selection site is crates/private/ghd-platform/src/lib.rs, and native platform paths are additionally allowed under crates/private/ghd-platform/src/platforms/**
+error: host-platform selection in ghd: direct concrete-tree reference `platform_imp`; ghd has no platform bindings, so use the kernal-api facade (broker_v2, platform::*) instead
   --> $DIR/disallowed_concrete_reference.rs:5:1
    |
 LL | / fn uses_imp_tree() {

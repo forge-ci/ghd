@@ -1,4 +1,4 @@
-// Direct concrete-tree references outside ghd-platform are denied even
+// Direct concrete-tree references are denied in every ghd source, even
 // in private code. The pure detector unit tests cover every concrete-tree
 // name; this UI test proves the lint is wired into rustc for an ordinary
 // test file.

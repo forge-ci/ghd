@@ -1,86 +1,39 @@
-//! One std-only HTTP/1.1 call to the loopback daemon, so a warm `ghd`
-//! invocation builds no runtime and no TLS stack. When nothing answers, the
-//! client starts the daemon (once, under a lock) and retries.
+//! One blocking call to the daemon over a kernal-api broker v2 connection, so
+//! a warm `ghd` invocation builds no runtime and no TLS stack. When no daemon
+//! is running, the client starts it (once, under a lock) and retries.
 
-use crate::endpoint::{self, Endpoint};
-use crate::platform;
-use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use crate::service::{self, SERVICE, VERSION};
+use crate::wire;
+use kernal_api::broker_v2::{self, BrokerV2Error, Connection};
+use kernal_api::platform::executable;
+use kernal_api::platform::process::{
+    self as kprocess, DaemonStdio, DaemonStdioSource, SyncEnvironment,
+};
+use std::ffi::OsStr;
+use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const START_DEADLINE: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
+/// A bound broker answers Hello in microseconds; with none bound the dial
+/// fails at once, so this only bounds a wedged broker.
+const HELLO_DEADLINE: Duration = Duration::from_secs(2);
 
 /// `(status, body)` from the daemon, starting it if it is not running.
 pub fn call(method: &str, path: &str, body: &[u8]) -> io::Result<(u16, Vec<u8>)> {
-    match endpoint::read().and_then(|ep| send(&ep, method, path, body)) {
-        Ok(reply) if reply.0 != 401 => Ok(reply),
-        _ => send(&start_daemon()?, method, path, body),
-    }
-}
-
-fn send(ep: &Endpoint, method: &str, path: &str, body: &[u8]) -> io::Result<(u16, Vec<u8>)> {
-    let mut stream = TcpStream::connect(("127.0.0.1", ep.port))?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
-    let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\
-         Content-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        ep.token,
-        body.len()
-    );
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(body)?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-    parse_response(&raw)
-}
-
-/// Split a complete HTTP/1.1 response into status and (de-chunked) body.
-pub fn parse_response(raw: &[u8]) -> io::Result<(u16, Vec<u8>)> {
-    let bad = || io::Error::new(io::ErrorKind::InvalidData, "malformed daemon response");
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(bad)?;
-    let head = std::str::from_utf8(&raw[..split]).map_err(|_| bad())?;
-    let status = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(bad)?;
-    let body = &raw[split + 4..];
-    let chunked = head.lines().any(|line| {
-        let line = line.to_ascii_lowercase();
-        line.starts_with("transfer-encoding:") && line.contains("chunked")
-    });
-    let body = if chunked {
-        dechunk(body).ok_or_else(bad)?
-    } else {
-        body.to_vec()
+    let mut conn = match connect() {
+        Ok(conn) => conn,
+        Err(e) if e.daemon_not_running() => start_daemon()?,
+        Err(e) => return Err(service::to_io(e)),
     };
-    Ok((status, body))
+    conn.set_read_timeout(Some(READ_TIMEOUT))?;
+    wire::exchange(&mut conn, method, path, body)
 }
 
-fn dechunk(mut data: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let line_end = data.windows(2).position(|w| w == b"\r\n")?;
-        let size =
-            usize::from_str_radix(std::str::from_utf8(&data[..line_end]).ok()?.trim(), 16).ok()?;
-        data = &data[line_end + 2..];
-        if size == 0 {
-            return Some(out);
-        }
-        out.extend_from_slice(data.get(..size)?);
-        data = data.get(size + 2..)?;
-    }
-}
-
-fn healthy() -> Option<Endpoint> {
-    let ep = endpoint::read().ok()?;
-    matches!(send(&ep, "GET", "/v1/health", &[]), Ok((200, _))).then_some(ep)
+fn connect() -> Result<Connection, BrokerV2Error> {
+    broker_v2::connect(SERVICE, SERVICE, VERSION, HELLO_DEADLINE)
 }
 
 /// The `ghd` executable that runs the daemon: `$GHD_EXE`, this process when
@@ -89,76 +42,50 @@ fn daemon_exe() -> io::Result<PathBuf> {
     if let Some(exe) = std::env::var_os("GHD_EXE").filter(|e| !e.is_empty()) {
         return Ok(PathBuf::from(exe));
     }
-    let current = std::env::current_exe()?;
-    if current.file_stem().is_some_and(|s| s == "ghd") {
+    let current = executable::current_image()?;
+    if executable::stem_matches(current.as_os_str(), "ghd") {
         return Ok(current);
     }
-    let name = format!("ghd{}", platform::host::exe_suffix());
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-        .map(|dir| dir.join(&name))
-        .find(|candidate| candidate.is_file())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "ghd executable not found; set GHD_EXE",
-            )
-        })
+    executable::find_on_path(OsStr::new(&executable::file_name("ghd"))).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "ghd executable not found; set GHD_EXE",
+        )
+    })
 }
 
-/// Launch `ghd daemon` detached and wait, bounded, for it to answer. An
+/// Launch `ghd daemon` detached and wait, bounded, for it to publish. An
 /// exclusive lock makes concurrent cold clients start exactly one daemon:
-/// the rest wait on the lock, then find it healthy.
-fn start_daemon() -> io::Result<Endpoint> {
-    let dir = endpoint::state_dir()?;
-    platform::fs::create_private_dir(&dir)?;
-    let lock = std::fs::File::create(dir.join("start.lock"))?;
+/// the rest wait on the lock, then connect to the one that published.
+fn start_daemon() -> io::Result<Connection> {
+    let dir = service::runtime_dir()?;
+    let lock = std::fs::File::create(dir.join("ghd-start.lock"))?;
     lock.lock()?;
-    if let Some(ep) = healthy() {
-        return Ok(ep);
+    if let Ok(conn) = connect() {
+        return Ok(conn);
     }
-    let log = std::fs::File::create(dir.join("daemon.log"))?;
-    platform::process::spawn_detached(
-        Command::new(daemon_exe()?)
-            .arg("daemon")
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log),
+    let log_path = dir.join("ghd-daemon.log");
+    let log = std::fs::File::create(&log_path)?;
+    kprocess::spawn_sync_daemon(
+        Command::new(daemon_exe()?).arg("daemon"),
+        DaemonStdio {
+            stdout: DaemonStdioSource::File(&log),
+            stderr: DaemonStdioSource::File(&log),
+        },
+        SyncEnvironment::Inherit,
+        true,
     )?;
     let deadline = Instant::now() + START_DEADLINE;
-    while Instant::now() < deadline {
-        if let Some(ep) = healthy() {
-            return Ok(ep);
+    loop {
+        match connect() {
+            Ok(conn) => return Ok(conn),
+            Err(e) if !e.daemon_not_running() => return Err(service::to_io(e)),
+            Err(_) if Instant::now() >= deadline => break,
+            Err(_) => std::thread::sleep(Duration::from_millis(25)),
         }
-        std::thread::sleep(Duration::from_millis(25));
     }
     Err(io::Error::other(format!(
         "ghd daemon did not come up within {START_DEADLINE:?}; see {}",
-        dir.join("daemon.log").display()
+        log_path.display()
     )))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_a_content_length_response() {
-        let (status, body) = parse_response(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
-            .expect("test fixture");
-        assert_eq!((status, body.as_slice()), (200, b"ok".as_slice()));
-    }
-
-    #[test]
-    fn parses_a_chunked_response() {
-        let raw = b"HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
-        let (status, body) = parse_response(raw).expect("test fixture");
-        assert_eq!((status, body.as_slice()), (404, b"abcde".as_slice()));
-    }
-
-    #[test]
-    fn rejects_a_response_without_a_header_terminator() {
-        assert!(parse_response(b"HTTP/1.1 200 OK\r\n").is_err());
-    }
 }

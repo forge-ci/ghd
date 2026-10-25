@@ -9,7 +9,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "ghd client side: wire protocol, endpoint discovery, loopback client and the gh-compatible CLI."
+description = "ghd client side: wire protocol, broker v2 client and the gh-compatible CLI."
 publish = false
 
 [lib]
@@ -18,5 +18,5 @@ doctest = false
 
 [dependencies]
 anyhow = { workspace = true }
-ghd-platform = { path = "../ghd-platform" }
+kernal-api = { workspace = true }
 prost = { workspace = true }

@@ -73,23 +73,23 @@ Load-bearing pieces:
 
 - pure Rust domain logic, `publish = false`
 - no Python-specific concerns, no `[features]`
-- reaches the OS only via `crate::platform::*` (aliased from
-  `ghd-platform`)
+- reaches the OS only via kernal-api (`broker_v2`, `platform::ipc`,
+  `platform::executable`, `platform::process`, `daemon_registration_v2`)
 - the unit of behavior consistency between the CLI and Python surfaces
 
 ### `crates/private/ghd-daemon`
 
-- an optional capability (JSON encoding of the version banner) that is
-  a whole crate, not a `#[cfg(feature)]` branch inside `ghd-core`
-- no third-party dependencies — hand-rolled, deliberately
+- the long-lived side as a whole crate behind the amalgam's `daemon`
+  feature, not a `#[cfg(feature)]` branch inside `ghd-core`
+- a kernal-api broker v2 backend: binds an owner-private local endpoint,
+  publishes its identity, answers framed `Call`/`Reply` routes over the
+  per-PR cache, and reaches GitHub through kernal-api's HTTP client
 
-### `crates/private/ghd-platform`
+### (removed) `crates/private/ghd-platform`
 
-- the host-platform facade: one `cfg_select!` selector (`lib.rs`), a
-  cfg-free facility surface (`platform.rs` + `platform/**`), native
-  code confined to `platforms/{windows,linux,macos}/**`
-- the **only** crate allowed to select on host OS; every other crate
-  reaches it through `pub(crate) use ghd_platform as platform;`
+- deleted: ghd has no Rust platform bindings of its own. kernal-api
+  owns every OS mechanic and the only `cfg_select!`; `ci.toml`'s
+  `platform-selector` is empty
 
 ### `crates/ghd-cli`
 

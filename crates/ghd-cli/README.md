@@ -20,14 +20,14 @@ pip extracts that straight into the venv's `Scripts/` (Win) or `bin/`
 
 `src/ghd.rs` is a dispatcher and nothing more:
 
-- `ghd daemon` → `ghd::run_daemon()` (the long-lived loopback server,
+- `ghd daemon` → `ghd::run_daemon()` (the long-lived broker v2 backend,
   only present because this crate enables the `daemon` feature).
 - anything else → `ghd::cli::run(&args)`: `pr view`, `stats`,
   `--version`, `--help` (no arguments also prints the usage text).
 - exit-code policy: `0` on success; on error prints `ghd: <error>` to
   stderr and exits `1`.
 
-Everything else (argument parsing, the loopback client, auto-starting
+Everything else (argument parsing, the broker v2 client, auto-starting
 the daemon, the cache) lives in the private crates, reached only
 through `ghd`.
 

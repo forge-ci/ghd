@@ -22,8 +22,7 @@ are free.
 
 `crates/ghd/Cargo.toml` sets `[lib] test = false`: the amalgam is only
 `pub use` re-exports, and each re-exported item is unit-tested once in
-the private crate that owns it (`ghd-core:lib`, `ghd-daemon:lib`,
-`ghd-platform:lib`). What is left to prove is that a consumer of the
+the private crate that owns it (`ghd-core:lib`, `ghd-daemon:lib`). What is left to prove is that a consumer of the
 published crate actually sees those names, under each feature set it
 can be built with. That is an external-consumer question, so it lives
 in `tests/`, which links against `ghd` exactly as a downstream crate

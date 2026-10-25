@@ -1,6 +1,6 @@
 # `ghd-daemon`
 
-The long-lived side of ghd: a loopback HTTP server that answers
+The long-lived side of ghd: a kernal-api broker v2 backend on an owner-private local socket that answers
 `gh pr view --json` reads from a per-PR cache, proves freshness with
 free REST ETag 304s, and batches GraphQL per repo. Wired into the
 public `ghd` amalgam with plain `dep:` feature gating
@@ -21,14 +21,18 @@ this crate.
 ## Modules
 
 - `server` — `run()`: reads the GitHub token (`GH_TOKEN`,
-  `GITHUB_TOKEN`, else `gh auth token`), binds `127.0.0.1:0`, mints a
-  random bearer token, writes `port token` via `ghd_core::endpoint`,
-  and serves:
+  `GITHUB_TOKEN`, else `gh auth token`), binds the owner-private endpoint a broker assigned
+  (`BrokerLaunch::from_env()`) or `broker_v2::backend_endpoint("ghd")`,
+  installs the v2 service definition (best effort), publishes its
+  identity (`daemon-ghd.json`, what `running-process-broker-v2 --program
+  ghd` reads), and answers one length-prefixed protobuf `Call` →
+  `Reply` per connection:
   - `GET /v1/health` → `ok`
   - `GET /v1/stats` → JSON counters (reads, served fresh, sentinel
     304/200, GraphQL queries/PRs/points, remaining budgets)
   - `POST /v1/pr/view` → protobuf `PrViewRequest` / `PrViewResponse`
-  Every route requires `Authorization: Bearer <token>` (else 401).
+  - `POST /v1/graphql` → coalesced, briefly cached `gh api graphql`
+  No token: the socket is owner-only.
 - `upstream` — `Upstream`: `sentinel()` (conditional GET with
   `If-None-Match`; records `x-ratelimit-remaining`), `pull_request()`
   (joins or opens a per-repo batch), `build_query()` / `split()` (one
@@ -55,8 +59,8 @@ The cache is in memory only; there is no idle exit yet.
 
 ## Dependencies
 
-`ghd-core`, `kernal-api` (async engine, HTTP client/server, JSON,
-secure random) and `prost`. No crate here names tokio, reqwest or
+`ghd-core`, `kernal-api` (async engine, HTTP client, JSON, broker v2,
+v2 daemon registration, local-socket IPC) and `prost`. No crate here names tokio, reqwest or
 hyper.
 
 ## Testing

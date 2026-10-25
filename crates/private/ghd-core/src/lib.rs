@@ -1,32 +1,34 @@
-//! `ghd-core`: everything on the caller's side of the loopback daemon.
+//! `ghd-core`: everything on the caller's side of the broker v2 daemon.
 //!
-//! - [`proto`]: the protobuf messages carried over loopback HTTP
-//! - [`endpoint`]: where a running daemon listens, and its bearer token
-//! - [`client`]: one std-only HTTP/1.1 call, starting the daemon if needed
+//! - [`proto`]: the protobuf messages carried between client and daemon
+//! - [`wire`]: their length-prefixed framing on a backend connection
+//! - [`service`]: ghd's broker v2 service name, version and registration
+//! - [`client`]: one blocking call through kernal-api's broker v2, starting
+//!   the daemon if needed
 //! - [`cli`]: the gh-compatible command surface (`ghd pr view`, `ghd stats`)
 //! - [`fields`]: the `gh pr view --json` fields ghd can answer
 //! - [`graphql`]: `ghd api graphql`, gh's `-f`/`-F` argument shape
 //!
-//! No async runtime and no TLS live here, so a warm `ghd` invocation costs
-//! one loopback round trip. The daemon itself is `ghd-daemon`.
+//! No async runtime and no TLS run here, so a warm `ghd` invocation costs
+//! one local-socket round trip. The daemon itself is `ghd-daemon`.
 //!
-//! Reaches the OS only through `crate::platform::*` (`ghd-platform`).
-
-pub(crate) use ghd_platform as platform;
+//! Reaches the OS only through kernal-api (`broker_v2`, `platform::*`); this
+//! workspace has no platform bindings of its own.
 
 pub mod cli;
 pub mod client;
-pub mod endpoint;
 pub mod fields;
 pub mod graphql;
 pub mod proto;
+pub mod service;
+pub mod wire;
 
 /// `ghd <version> (<os>)`, printed by `ghd --version`.
 pub fn version_banner() -> String {
     format!(
         "ghd {} ({})",
         env!("CARGO_PKG_VERSION"),
-        platform::host::os_name()
+        std::env::consts::OS
     )
 }
 

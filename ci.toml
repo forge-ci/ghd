@@ -65,7 +65,6 @@ max-total  = "150MB"
 # "<crate>:test:<name>" = an integration-test target (tests/<name>.rs or tests/<name>/main.rs)
 binaries = [
   "ghd-core:lib",
-  "ghd-platform:lib",
   "ghd-daemon:lib",
   "ghd:test:api",
   "ghd-cli:test:cli",
@@ -275,8 +274,11 @@ setup-uv          = { require = { save-cache = "plan" } }
 permissions       = { "actions: write" = ["cache-maint", "precheck", "fast", "cache-janitor", "prepare", "release-handoff"], "contents: write" = ["github-release"], "id-token: write" = ["publish"], "pull-requests: read" = ["reuse-decision"] }
 tools             = ["soldr", "uv", "python3", "yq", "git", "gh"]
 secrets           = []
-platform-selector = "crates/private/ghd-platform/src/lib.rs"   # the ONE file allowed to select on host
-platform-code     = ["crates/private/ghd-platform/src/platforms/**", "src/ghd/platforms/**"]
+# No Rust file may select on host: every OS mechanic (IPC, executables,
+# detached spawn, private dirs) comes from kernal-api, which owns its own
+# single cfg_select! root. Only the Python host facade remains.
+platform-selector = ""
+platform-code     = ["src/ghd/platforms/**"]
 
 [publish]
 pypi = { auth = "oidc", environment = "pypi", mode = "mock" }

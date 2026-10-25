@@ -13,15 +13,14 @@ crates/
 │                         # wheel by soldr (bundle-bins).
 ├── ghd-py/               # PUBLIC-ish: the PyO3 `_native` extension.
 └── private/              # publish = false. No [features]. No optional deps.
-    ├── ghd-core/         # client side: proto, endpoint, client, cli, fields
-    ├── ghd-daemon/       # daemon side: server (routes + cache), upstream (GitHub)
-    └── ghd-platform/     # the host-platform facade: host, fs, process
+    ├── ghd-core/         # client side: proto, wire, service, client, cli, fields
+    └── ghd-daemon/       # daemon side: server (routes + cache), upstream (GitHub)
 ```
 
 ## Dependency direction (don't break this)
 
 ```
-ghd-cli ──► ghd[daemon] ──┬──► ghd-core ──► ghd-platform
+ghd-cli ──► ghd[daemon] ──┬──► ghd-core ──► kernal-api
 ghd-py  ──► ghd       ────┘
                           └──► ghd-daemon ──► ghd-core   (only with `daemon`)
 ```
@@ -36,9 +35,9 @@ them. `ghd-cli` enables `daemon` because `ghd daemon` runs the server;
 (the bundled `ghd` binary is what gets spawned).
 
 The split also keeps the hot path cheap: `ghd-core` has no async runtime
-and no TLS (std-only HTTP/1.1 to loopback), while everything that needs
-kernal-api's async engine, HTTP client/server and JSON lives in
-`ghd-daemon`.
+and no TLS: it uses only kernal-api's synchronous broker v2 connect and
+local-socket IPC, while everything that needs kernal-api's async engine,
+HTTP client and JSON lives in `ghd-daemon`.
 
 ## Why a public/private split
 
@@ -51,14 +50,16 @@ fixes that: each private crate is `publish = false`, declares no
 adding a private crate and one line in `ghd`'s `[features]` table —
 never a `#[cfg(feature = ...)]` branch inside shared logic.
 
-## The platform facade
+## No platform code of our own
 
-`ghd-core` (and, transitively, everything else) reaches the OS through
-exactly one door: `crate::platform::*`, aliased from `ghd-platform`. See
-`crates/private/ghd-platform/README.md` for the full pattern — it is the
-same shape soldr, zccache, and kernal-api use, confined by `ci.toml`'s
-`[allow] platform-selector` / `platform-code` and (eventually) a Dylint
-boundary check.
+No Rust crate in this workspace selects on the host. Every OS mechanic
+(owner-private local socket / named pipe, broker v2 endpoint naming and
+identity, executable lookup, detached daemon spawn) comes from kernal-api
+(`broker_v2`, `platform::ipc`, `platform::executable`,
+`platform::process`, `daemon_registration_v2`), which owns the only
+`cfg_select!`. `ci.toml`'s `[allow] platform-selector = ""` and the
+`platform_boundary` Dylint keep it that way. (The former hand-rolled
+`ghd-platform` facade crate was deleted.)
 
 ## Adding a new crate
 

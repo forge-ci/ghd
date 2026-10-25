@@ -55,6 +55,7 @@ crates/
   ghd-fetch/      # HTTP/2 REST+ETag client, GraphQL batcher/splitter         (cf. soldr-fetch)
   ghd-core/       # request model, cache keys, budget model, IPC protocol     (cf. soldr-core)
   ghd-platform/   # daemon spawn, port/token file, paths                      (cf. soldr-platform)
+                  # (built, then deleted: kernal-api owns every host mechanic)
   ghd-py/         # PyO3 _native client for python callers (pr_merge_watch)
 src/ghd/       # python package
 pyproject.toml      # build-backend = "soldr", manifest-path = crates/ghd-cli/Cargo.toml
@@ -73,7 +74,7 @@ Seeding the repo means copying soldr's CI skeleton, not the template's.
 
 ```
  agents / clud shim / pr_merge_watch / python
-        │  (loopback HTTP/1.1 keep-alive, 127.0.0.1, bearer token, protobuf bodies)
+        │  (broker v2 owner-private local socket, framed protobuf Call/Reply; was: loopback HTTP + bearer token)
         ▼
  ┌────────────────── ghd daemon (one per user+token-hash) ──────────────────┐
  │ request router ─► single-flight table ─► cache (redb, memory LRU on top)   │
@@ -95,9 +96,10 @@ Seeding the repo means copying soldr's CI skeleton, not the template's.
   - `daemon-identity`, `daemon-frame-v1` and `daemon-registration-v2`: daemon identity, endpoint, framing and registration.
   - `independent-spawn`: launches the daemon so it outlives the agent that started it.
   - `sqlite`: the store, in place of redb. The schema and SQL stay with the app.
-  - `http_server`: the daemon's loopback HTTP listener. `http` is the client side.
+  - `http_server`: the daemon's loopback HTTP listener. `http` is the client side. (Superseded: the daemon now serves on a broker v2 local socket; see below.)
   - `hash`: BLAKE3 cache keys.
-- **Client↔daemon is loopback HTTP, not a socket or pipe.** The daemon listens on `127.0.0.1:<port>` and writes the port plus a per-session bearer token to an owner-private file, read with `read_private_regular_file_bounded`. clud's `gh_broker` already works this way (`READ_PATH`, `INVALIDATE_PATH`, `WATCH_PATH`, `LEDGER_PATH`).
+- **Current (supersedes the plan below):** client↔daemon is a kernal-api **broker v2** local socket / named pipe, owner-private, with no token. The daemon binds `broker_v2::backend_endpoint("ghd")` (or a broker-assigned endpoint), installs a v2 service definition and publishes `daemon-ghd.json`, which `running-process-broker-v2 --program ghd` reads. Each connection carries one length-prefixed (u32 LE) protobuf `Call {method, path, body}` → `Reply {status, body}`; routes are unchanged. Measured: cold call ~0.24 s, warm cached read ~11 ms.
+- **Original plan: client↔daemon is loopback HTTP, not a socket or pipe.** The daemon listens on `127.0.0.1:<port>` and writes the port plus a per-session bearer token to an owner-private file, read with `read_private_regular_file_bounded`. clud's `gh_broker` already works this way (`READ_PATH`, `INVALIDATE_PATH`, `WATCH_PATH`, `LEDGER_PATH`).
   - Routes: `POST /v1/read`, `POST /v1/write`, `POST /v1/invalidate`, `POST /v1/watch` (a long poll), `GET /v1/ledger`, `GET /v1/stats` and `GET /v1/health`.
   - Python callers and plain `curl` can use it with no native extension, so `ghd-py` becomes optional.
   - Request and response bodies are Protocol Buffers (`application/x-protobuf`), with `.proto` files in `contracts/`. That keeps it inside kernal-api's PROTOCOLS.md rule that daemon communication is protobuf, never JSON. `GET /v1/stats` and `/v1/ledger` may also serve JSON for humans.
@@ -195,7 +197,7 @@ ghd daemon [--foreground]
 
 ## 10. Spike results (2026-10-24, `crates/ghd`)
 
-The spike covers `ghd pr view <n> -R o/r --json …` (20 scalar fields), `ghd stats` and `ghd daemon`. It is built on kernal-api 0.1.31 (`http-client`, `http-server`, `json`). Client↔daemon traffic is protobuf over loopback HTTP with a bearer token. The client is plain std, with no runtime or TLS.
+The spike covers `ghd pr view <n> -R o/r --json …` (20 scalar fields), `ghd stats` and `ghd daemon`. It is built on kernal-api 0.1.31 (`http-client`, `http-server`, `json`). Client↔daemon traffic is protobuf over loopback HTTP with a bearer token. The client is plain std, with no runtime or TLS. (Superseded: transport is now a broker v2 owner-private local socket with framed protobuf `Call`/`Reply`, kernal-api =0.1.32 with `http-client`, `json`, `broker-v2`, `daemon-registration-v2`; see section 4.)
 
 Live test against `talos-hq/clud`, ten concurrent reads per round (5 PRs, each read twice):
 
@@ -210,6 +212,6 @@ Findings to carry into the real build:
 1. Batches still split in two, because sentinel latencies vary by more than the 50 ms window. Fix: batch the sentinels too, or start GraphQL as soon as the first sentinel returns 200.
 2. kernal-api's `http::Client` forces HTTP/1 with `pool_max_idle_per_host(0)`, so every upstream call pays a fresh TLS handshake. Ask kernal-api for a keep-alive/HTTP2 option.
 3. Output whitespace must follow `gh`'s TTY rule: compact when piped, indented on a TTY.
-4. Daemon start is serialized with a `start.lock` flock. Without it, ten cold clients started ten daemons.
+4. Daemon start is serialized with a `start.lock` flock. Without it, ten cold clients started ten daemons. (Now `ghd-start.lock` in the broker v2 runtime dir.)
 5. Renamed repos answer 301 (`zackees/clud` → `talos-hq/clud`), so redirects are on, max 3.
 6. The daemon has no idle exit yet, and the cache is in memory only (sqlite comes next).

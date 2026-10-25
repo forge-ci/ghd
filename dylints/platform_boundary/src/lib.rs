@@ -17,56 +17,42 @@ struct PlatformBoundary {
 dylint_linting::impl_pre_expansion_lint! {
     /// ### What it does
     ///
-    /// Enforces this template's `platforms/` facade boundary
-    /// (`ci.yml#6` §"Reference: the platforms/ facade pattern"; `ci.toml`'s
-    /// `[allow] platform-selector` / `platform-code`): the only source file
-    /// allowed to choose the host platform is
-    /// `crates/private/ghd-platform/src/lib.rs` (the `cfg_select!`
-    /// selector). Every other production Rust source in the workspace denies
-    /// host-platform `#[cfg]`, `#[cfg_attr]`, `cfg!(...)`, and `cfg_select!`.
-    /// Direct references to native platform paths (`std::os::windows`,
-    /// `std::os::unix`, `libc::`, `windows_sys::`) are additionally allowed
-    /// under `crates/private/ghd-platform/src/platforms/**` (the
-    /// concrete per-OS implementation trees `ci.toml` names as
-    /// `platform-code`). Direct references to the concrete module aliases
-    /// (`platform_imp`, `platform_windows`, `platform_linux`,
-    /// `platform_macos`) are allowed anywhere inside the
-    /// `ghd-platform` crate (its cfg-free facade re-exports them) but
-    /// denied in every other crate — downstream code reaches only
-    /// `crate::platform::host` (see that crate's `platform.rs`).
+    /// Denies every host-platform selection in this workspace's Rust
+    /// sources: host `#[cfg]`, `#[cfg_attr]`, `cfg!(...)`, `cfg_select!`,
+    /// direct native platform paths (`std::os::windows`, `std::os::unix`,
+    /// `libc::`, `windows_sys::`), and references to concrete platform-tree
+    /// aliases (`platform_imp`, `platform_windows`, `platform_linux`,
+    /// `platform_macos`).
+    ///
+    /// ghd has no platform bindings of its own. Every OS mechanic (local
+    /// IPC, executable naming, detached daemon launch, owner-private
+    /// directories, the broker v2 lifecycle) comes from kernal-api, which
+    /// owns the fleet's single `cfg_select!` root. `ci.toml`'s `[allow]
+    /// platform-selector` is therefore empty and its `platform-code` names
+    /// only the Python facade (`src/ghd/platforms/**`, outside this lint).
     ///
     /// Inspection happens pre-expansion, so cfg'd-away code cannot hide.
-    /// Integration tests, examples, and benches are scanned as part of the
-    /// same boundary.
+    /// Integration tests, examples, and benches are scanned too.
     ///
-    /// ### Second-order effect: one Linux Dylint job is sufficient for the
-    /// selector part of the boundary
+    /// ### Second-order effect: one Linux Dylint job is sufficient
     ///
-    /// Because this lint runs pre-expansion and denies host `#[cfg]` outside
-    /// `ghd-platform/src/lib.rs`, host-specific *selection* logic can
-    /// only exist in that one file, regardless of which target Dylint's
-    /// driver happens to be checking. The per-target `cfg(windows)` /
-    /// `cfg(target_os = "macos")` *type-checking* still needs the per-target
-    /// Dylint passes this workspace's `dylint` lane runs from Linux
-    /// (`soldr cargo dylint -- --target T`, prebuilt `rust-std` only, no
-    /// per-target driver build) — this lint alone does not prove those
-    /// branches compile, only that no *new* host-selection site opened
-    /// outside the boundary.
+    /// Because this lint runs pre-expansion and denies host `#[cfg]`
+    /// everywhere, no host-specific selection can exist in this workspace
+    /// regardless of which target Dylint's driver checks. The per-target
+    /// Dylint passes this workspace's `dylint` lane runs from Linux still
+    /// type-check kernal-api's own per-target code paths as ghd uses them.
     ///
     /// ### Attribution
     ///
-    /// Pattern, scan logic, and comment-and-string-aware source scanning
-    /// adapted from soldr's `dylints/ban_platform_cfg_outside_boundary`
-    /// (zackees/soldr issues #2493, #2498), itself following
-    /// kernal-api's `docs/platform-boundary.md`. Adapted for this
-    /// workspace's single-selector-file shape (soldr's boundary instead
-    /// allows three concrete `platform_{win,linux,macos}` trees to select
-    /// with their own `cfg`; this template's `platforms/**` trees select
-    /// via `lib.rs`'s `#[path = ...]` module declarations and carry no
-    /// `cfg` of their own — see `zackees/ci.yml#6` round 2).
+    /// Scan logic and comment-and-string-aware source scanning adapted from
+    /// soldr's `dylints/ban_platform_cfg_outside_boundary` (zackees/soldr
+    /// issues #2493, #2498), itself following kernal-api's
+    /// `docs/platform-boundary.md`. This workspace once carried its own
+    /// selector crate (`ghd-platform`); kernal-api 0.1.32's `broker_v2`
+    /// facade replaced it, so the lint no longer exempts any path.
     pub PLATFORM_BOUNDARY,
     Deny,
-    "keep host-platform selection inside ghd-platform's cfg_select boundary",
+    "keep host-platform selection out of ghd; kernal-api owns it",
     PlatformBoundary::default()
 }
 
@@ -83,21 +69,6 @@ const SELECTORS: [&str; 10] = [
     "target_pointer_width",
 ];
 
-/// The ONE file allowed to select the host. `ci.toml`'s
-/// `[allow] platform-selector`.
-const SELECTOR_FILE: &str = "crates/private/ghd-platform/src/lib.rs";
-
-/// Native platform paths (`std::os::*`, `libc::`, `windows_sys::`) are
-/// additionally allowed under this prefix. `ci.toml`'s `[allow]
-/// platform-code` (Rust half; its `src/ghd/platforms/**`
-/// entry is Python and outside this lint's scope).
-const PLATFORM_CODE_PREFIX: &str = "crates/private/ghd-platform/src/platforms/";
-
-/// Concrete-tree module aliases may be referenced anywhere inside this
-/// crate (the cfg-free facade in `platform.rs` re-exports them); denied in
-/// every other crate.
-const PLATFORM_CRATE_DIR: &str = "crates/private/ghd-platform/";
-
 impl EarlyLintPass for PlatformBoundary {
     fn check_item(&mut self, cx: &EarlyContext<'_>, item: &rustc_ast::ast::Item) {
         let current_file = source_filename(cx, item.span);
@@ -110,30 +81,17 @@ impl EarlyLintPass for PlatformBoundary {
         let source = std::fs::read_to_string(&current_file)
             .or_else(|_| cx.sess().source_map().span_to_snippet(item.span));
         let Ok(source) = source else { return };
-        let relative = relative_path(&current_file);
-        let is_selector_file = relative.as_deref() == Some(SELECTOR_FILE);
-        let is_platform_code =
-            relative.as_deref().is_some_and(|r| r.starts_with(PLATFORM_CODE_PREFIX));
-        let is_inside_platform_crate =
-            relative.as_deref().is_some_and(|r| r.starts_with(PLATFORM_CRATE_DIR));
-
-        if !is_selector_file {
-            for invocation in platform_cfg_invocations(&source) {
-                emit(cx, item.span, format!("host cfg `{invocation}`"));
-            }
-            if contains_cfg_select(&source) {
-                emit(cx, item.span, "host selection macro `cfg_select!`".to_owned());
-            }
+        for invocation in platform_cfg_invocations(&source) {
+            emit(cx, item.span, format!("host cfg `{invocation}`"));
         }
-        if !is_selector_file && !is_platform_code {
-            for reference in native_platform_references(&source) {
-                emit(cx, item.span, format!("direct native-platform reference `{reference}`"));
-            }
+        if contains_cfg_select(&source) {
+            emit(cx, item.span, "host selection macro `cfg_select!`".to_owned());
         }
-        if !is_inside_platform_crate {
-            for reference in concrete_tree_references(&source) {
-                emit(cx, item.span, format!("direct concrete-tree reference `{reference}`"));
-            }
+        for reference in native_platform_references(&source) {
+            emit(cx, item.span, format!("direct native-platform reference `{reference}`"));
+        }
+        for reference in concrete_tree_references(&source) {
+            emit(cx, item.span, format!("direct concrete-tree reference `{reference}`"));
         }
     }
 }
@@ -144,11 +102,8 @@ fn emit(cx: &EarlyContext<'_>, span: Span, detail: String) {
         Some(span),
         DiagDecorator(move |diag| {
             diag.primary_message(format!(
-                "host-platform selection outside the ghd-platform boundary: {detail}; \
-                 the only allowed selection site is \
-                 crates/private/ghd-platform/src/lib.rs, and native platform paths are \
-                 additionally allowed under \
-                 crates/private/ghd-platform/src/platforms/**"
+                "host-platform selection in ghd: {detail}; ghd has no platform \
+                 bindings, so use the kernal-api facade (broker_v2, platform::*) instead"
             ));
         }),
     );
@@ -156,8 +111,7 @@ fn emit(cx: &EarlyContext<'_>, span: Span, detail: String) {
 
 /// Production sources the boundary applies to: every `crates/**.rs` file
 /// (including unit-test modules inside them), plus every Dylint UI-test
-/// fixture, minus the one fixture standing in for what the boundary
-/// itself allows.
+/// fixture, minus the one fixture proving feature/test cfg stays allowed.
 fn in_scope(filename: &str) -> bool {
     let normalized = filename.replace('\\', "/");
     if normalized.ends_with("ui/allowed_boundary.rs") {
@@ -170,14 +124,6 @@ fn in_scope(filename: &str) -> bool {
         return false;
     };
     normalized[marker..].ends_with(".rs")
-}
-
-/// The workspace-relative path starting at `crates/`, or `None` for a file
-/// outside the workspace tree (for example a Dylint UI-test fixture, which
-/// is checked from an isolated temp directory with no `crates/` ancestor).
-fn relative_path(filename: &str) -> Option<String> {
-    let normalized = filename.replace('\\', "/");
-    normalized.find("crates/").map(|marker| normalized[marker..].to_owned())
 }
 
 fn platform_cfg_invocations(source: &str) -> Vec<String> {
@@ -406,13 +352,13 @@ fn integration_tests_examples_and_benches_are_in_scope() {
 }
 
 #[test]
-fn platform_code_and_selector_file_are_identified_correctly() {
-    assert_eq!(
-        relative_path("/runner/work/repo/crates/private/ghd-platform/src/lib.rs").as_deref(),
-        Some(SELECTOR_FILE)
-    );
-    assert!(relative_path("/runner/work/repo/crates/private/ghd-platform/src/platforms/linux/host.rs")
-        .as_deref()
-        .unwrap()
-        .starts_with(PLATFORM_CODE_PREFIX));
+fn no_workspace_path_is_exempt() {
+    // The former selector crate's paths are ordinary sources now.
+    for path in [
+        "/runner/work/repo/crates/private/ghd-platform/src/lib.rs",
+        "/runner/work/repo/crates/private/ghd-platform/src/platforms/linux/host.rs",
+        "/runner/work/repo/crates/private/ghd-core/src/client.rs",
+    ] {
+        assert!(in_scope(path), "{path}");
+    }
 }

@@ -62,7 +62,7 @@ The daemon starts itself on first use; there is nothing to configure.
 ```mermaid
 flowchart LR
     A[agents / scripts] -->|ghd ...| C[ghd CLI]
-    C -->|loopback HTTP + protobuf + bearer token| D[ghd daemon]
+    C -->|broker v2 local socket + framed protobuf| D[ghd daemon]
     D --> F{fresh? <2 s}
     F -->|yes: 0 points| C
     F -->|no| E[REST ETag check]
@@ -161,15 +161,18 @@ pr_view("talos-hq/clud", 2138, ["state", "mergeable"])
 | `crates/ghd` | the public amalgam: `pub use` re-exports only; feature `daemon` |
 | `crates/ghd-cli` | the `ghd` binary (bundled into the wheel by soldr) |
 | `crates/ghd-py` | the PyO3 `_native` extension (client side only) |
-| `crates/private/ghd-core` | wire protocol, endpoint file, loopback client, gh-compatible CLI |
-| `crates/private/ghd-daemon` | loopback server, cache, sentinels, GraphQL batcher |
-| `crates/private/ghd-platform` | the only crate with host-specific code (`cfg_select!` once) |
+| `crates/private/ghd-core` | wire protocol, service registration, broker v2 client, gh-compatible CLI |
+| `crates/private/ghd-daemon` | broker v2 backend, cache, sentinels, GraphQL batcher |
 
-- The CLI client is std-only; it talks to the daemon over loopback HTTP with
-  protobuf bodies and a bearer token.
+- The CLI client runs no async runtime; it reaches the daemon through
+  kernal-api's broker v2 client with length-prefixed protobuf frames.
 - The daemon is built on [kernal-api](https://crates.io/crates/kernal-api)
-  (async engine, HTTP client and server, JSON, secure random). No crate
-  names tokio, reqwest or hyper directly.
+  (async engine, HTTP client, JSON, broker v2, v2 daemon registration,
+  local-socket IPC). It serves on an owner-private local socket / named
+  pipe (no TCP port, no token) and publishes a broker v2 identity, so
+  `running-process-broker-v2 --program ghd` can negotiate with it. No
+  crate names tokio, reqwest or hyper directly, and no ghd crate has
+  host-specific Rust code: kernal-api owns all of it.
 - Every third-party dependency is pinned with `=`.
 - More: [DESIGN.md](DESIGN.md) (including the roadmap: checks, lists,
   issues, writes and watches), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

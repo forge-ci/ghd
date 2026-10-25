@@ -34,18 +34,19 @@ instead, gated by the presence or absence of its `dep:` line.
 ## Public surface
 
 ```rust
-pub use ghd_core::{cli, client, endpoint, fields, proto, version_banner}; // always
+pub use ghd_core::{cli, client, fields, proto, service, version_banner, wire}; // always
 #[cfg(feature = "daemon")]
 pub use ghd_daemon::run as run_daemon;                                   // only with `daemon`
 ```
 
 - `cli` — `cli::run(&args)` (every subcommand except `daemon`) and
   `cli::pr_view_request` (used by `ghd-py`).
-- `client` — one loopback HTTP call, auto-starting the daemon.
-- `endpoint` — the `port token` file a running daemon writes.
+- `client` — one broker v2 call, auto-starting the daemon.
 - `fields` — `PR_FIELDS`, the `gh pr view --json` names ghd answers.
-- `proto` — `PrViewRequest` / `PrViewResponse` (prost messages).
-- `run_daemon` — blocks running the loopback server (`ghd daemon`).
+- `proto` — `Call` / `Reply`, `PrViewRequest` / `PrViewResponse` (prost messages).
+- `service` — the `ghd` service name, version, runtime dir, v2 registration.
+- `wire` — length-prefixed (u32 LE) protobuf framing.
+- `run_daemon` — blocks running the broker v2 backend (`ghd daemon`).
 
 `[lib] test = false`: no unit-test harness of its own; each re-export is
 unit-tested once in its owning private crate.
