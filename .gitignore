@@ -71,3 +71,6 @@ src/ghd/_native*.dylib
 **/.cargo/.global-cache
 **/.cargo/.package-cache
 **/.cargo/.package-cache-mutate
+
+# clud tool logs (pr-merge-watch etc.); local only
+.clud/logs/
