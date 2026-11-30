@@ -52,10 +52,12 @@ concurrency:
 jobs:
   verify:
     name: Verify local attestation
+    # Verify trust and query Signal on an independent runner.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       trusted: ${{ steps.verify.outputs.trusted }}
+      pool-unavailable: ${{ steps.signal.outputs.pool-unavailable }}
       skip_fast: ${{ steps.verify.outputs.skip_fast }}
       skip_dylint: ${{ steps.verify.outputs.skip_dylint }}
     steps:
@@ -75,6 +77,28 @@ jobs:
         env:
           PYTHONPATH: .ci-lint
         run: python3 -P -m ci_lint local-gate verify --repo . --trust --github-output
+      - name: Check Signal
+        id: signal
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          FLEET_ORG: ${{ github.repository_owner }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          # Reuse the soldr#4421 availability check without a new workflow or script.
+          FLEET_CHECK: |
+            import runpy
+            import tempfile
+            from pathlib import Path
+            from urllib.request import urlopen
+
+            url = "https://raw.githubusercontent.com/forge-ci/soldr/ba0886d12539ce9f98cd41cbe4c9ed86366a187c/.github/scripts/fleet_route.py"
+            try:
+                with tempfile.TemporaryDirectory() as directory, urlopen(url, timeout=10) as response:
+                    script = Path(directory) / "fleet_route.py"
+                    script.write_bytes(response.read())
+                    runpy.run_path(str(script), run_name="__main__")
+            except OSError:
+                print("::warning::Dell dispatcher status unknown; queueing on forge-pool")
+        run: python3 -c "$FLEET_CHECK"
 
   precheck:
     needs: verify
@@ -96,6 +120,7 @@ jobs:
       # [allow].permissions."actions: write" = [..., "precheck"]).
       actions: write
     with:
+      pool-unavailable: ${{ needs.verify.outputs.pool-unavailable }}
       pr-title: ${{ github.event.pull_request.title || '' }}
       event-name: ${{ github.event_name }}
       dispatch-sha: ${{ github.event.inputs.sha || '' }}
@@ -109,9 +134,9 @@ jobs:
   # uses (ci.toml [allow].permissions."actions: write" = ["cache-maint"]).
   cache-maint:
     name: cache-maint
-    needs: precheck
+    needs: [pool, precheck]
     if: needs.precheck.outputs.cache_save == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -169,8 +194,8 @@ jobs:
   reuse-decision:
     name: reuse-decision
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [precheck]
-    runs-on: ubuntu-24.04
+    needs: [pool, precheck]
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -208,35 +233,21 @@ jobs:
           path: reuse-check.json
           retention-days: 1
 
-  # Forge pool (forge-ci/gh-runner docs/pool.md): picks the self-hosted Dell
-  # pool for the `fast` lane when the repo variable FORGE_POOL_LABELS is set
-  # and the pool has an idle runner, else hosted. pool-select keeps fork PRs
-  # and pull_request_target hosted (trusted-only, the default). Unset
-  # FORGE_POOL_LABELS to send the job back to hosted at once.
   pool:
-    name: Select runner
-    # Always runs (no `if:`) so the local-gate replay proves it; with routing
-    # off it answers hosted at once, without a network call.
-    # forge-quick through the kill switch (RUN-004).
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    name: Select CI runner labels
+    needs: verify
+    # Keep the fast lane's declared local replay dependencies intact.
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}
     outputs:
-      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
+      runs-on: ${{ steps.select.outputs.runs-on }}
     steps:
-      # No step continue-on-error (WF-003): pool-select's own steps already
-      # fall back to hosted on any error, and the output default covers a
-      # selector that never ran.
-      - name: Select pool or hosted
+      - name: Report selected runner
         id: select
-        uses: forge-ci/ci.yml/actions/pool-select@a36bc81ad6ada5fb17398e3e7ba38435cc67a951 # ci.yml#550, tokenless signal source
-        with:
-          # RUN-005 (forge-ci/signal.forge-ci.com loops/dynamic-pool): a
-          # same-repo PR labeled `forge-pool` forces the pool labels so the
-          # pool lane is proven before FORGE_POOL_LABELS is set (ghd#43).
-          # Applying a label needs triage access; forks stay hosted.
-          labels: ${{ vars.FORGE_POOL_LABELS || (contains(github.event.pull_request.labels.*.name, 'forge-pool') && '["self-hosted","forge-pool"]' || '') }}
-          fallback: ubuntu-24.04
+        env:
+          RUNS_ON: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.verify.outputs.pool-unavailable != 'true' && vars.FORGE_POOL_LABELS || '"ubuntu-24.04"' }}
+        run: echo "runs-on=$RUNS_ON" >> "$GITHUB_OUTPUT"
 
   fast:
     name: fast [${{ fromJSON(needs.precheck.outputs.lane_digests_json).fast }}]
@@ -249,9 +260,7 @@ jobs:
     # would otherwise skip `fast` on every PR too, since `success()` is
     # false when any `needs:` entry is skipped, not just failed.
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.fast_reused != 'true' && needs.verify.outputs.skip_fast != 'true'  && needs.reuse-decision.outputs.reuse != 'true' }}
-    # Read the selector only when it ran (routing on): otherwise, and in act
-    # replays that expose a skipped job's raw output template, ubuntu-24.04.
-    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -431,10 +440,10 @@ jobs:
 
   dylint:
     name: dylint [${{ fromJSON(needs.precheck.outputs.lane_digests_json).dylint }}]
-    needs: [verify, precheck, cache-maint]
+    needs: [pool, verify, precheck, cache-maint]
     # See `fast`'s identical condition comment above.
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.dylint_reused != 'true' && needs.verify.outputs.skip_dylint != 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -536,10 +545,10 @@ jobs:
   # target's own OS (zackees/ci.yml#6 §2/§3, D4).
   platform-build:
     name: platform-build (${{ matrix.lane.id }}) (on ubuntu-24.04, soldr) [${{ fromJSON(needs.precheck.outputs.lane_digests_json)[format('platform:{0}', matrix.lane.id)] }}]
-    needs: [precheck, cache-maint]
+    needs: [pool, precheck, cache-maint]
     # See `fast`'s identical condition comment above.
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.platform_lanes_todo_json != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
       contents: read
@@ -635,7 +644,7 @@ jobs:
   # `soldr`/`cargo` step anywhere in this job.
   platform-run:
     name: platform-run (${{ matrix.lane.id }}) (native, prebuilt) [${{ fromJSON(needs.precheck.outputs.lane_digests_json)[format('platform:{0}', matrix.lane.id)] }}]
-    needs: [precheck, platform-build]
+    needs: [pool, precheck, platform-build]
     # `!cancelled() && !failure() && ...`, not the bare comparison alone:
     # observed empirically on a real run (36506934489, ci.yml#6 round-4B
     # worker report) that a bare `needs.platform-build.result ==
@@ -650,7 +659,7 @@ jobs:
     # (`cache-maint`, skipped on every PR run by design). Same fix as
     # `fast`/`dylint`/`platform-build`'s identical-shaped conditions.
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.platform-build.result == 'success' }}
-    runs-on: ${{ matrix.lane.runs_on }}
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && matrix.lane.runs_on == 'ubuntu-24.04' && fromJSON(needs.pool.outputs.runs-on) || matrix.lane.runs_on }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1192,9 +1201,9 @@ jobs:
   # comparison step, never whether this job itself is required.
   perf:
     name: perf
-    needs: [precheck, cache-maint]
+    needs: [pool, precheck, cache-maint]
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && contains(fromJSON(needs.precheck.outputs.suites_json), 'perf') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -1260,9 +1269,9 @@ jobs:
   # this checkout, satisfies ci.toml), builds and wheel-smokes it.
   init:
     name: init
-    needs: [precheck, cache-maint]
+    needs: [pool, precheck, cache-maint]
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'init') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 25
     permissions:
       contents: read
@@ -1317,8 +1326,8 @@ jobs:
   ci-ok:
     name: CI OK
     if: ${{ always() && github.event.action != 'closed' }}
-    needs: [verify, precheck, fast, dylint, platform-build, platform-run, init, release-verify, publish, perf, reuse-decision]
-    runs-on: ubuntu-24.04
+    needs: [pool, verify, precheck, fast, dylint, platform-build, platform-run, init, release-verify, publish, perf, reuse-decision]
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
