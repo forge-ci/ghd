@@ -25,6 +25,10 @@ name: ci-pre
 on:
   workflow_call:
     inputs:
+      pool-unavailable:
+        description: Whether Signal confirmed the Dell dispatcher pool unavailable.
+        type: string
+        required: false
       pr-title:
         description: >-
           The pull_request event's title (or "" for push/schedule/dispatch).
@@ -147,7 +151,7 @@ jobs:
     # A `pull_request: closed` run exists only for `cache-janitor` below
     # (delete the closed PR's caches); nothing gets checked or planned.
     if: github.event.action != 'closed'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -239,7 +243,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.action == 'closed' || github.event.pull_request.head.repo.full_name == github.repository
     env:
       CI_REMOTE_ONLY: Maintains live GitHub Actions caches; local build caches are audited separately
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 10
     concurrency:
       group: cache-janitor
@@ -283,7 +287,7 @@ jobs:
     env:
       CI_REMOTE_ONLY: Audits the live GitHub Actions cache budget
     if: github.event.action != 'closed'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
