@@ -36,6 +36,9 @@ pyo3 = { version = "0.29.2", features = ["extension-module", "abi3-py310"] }
 # (ci/gates/clippy.py), so in practice an un-annotated `expect_used` still
 # fails CI -- see clippy.toml for the test/const carve-outs.
 [workspace.lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+await_holding_invalid_type = "deny"
 unwrap_used = "deny"
 unwrap_in_result = "deny"
 panic_in_result_fn = "deny"
@@ -87,6 +90,12 @@ libraries = [{ path = "dylints/platform_boundary" }]
 # rustfmt check, Clippy, then every Dylint library declared above.
 [workspace.metadata.soldr.lint]
 steps = ["fmt", "clippy", "dylint"]
+# Replace these extras with Soldr's built-in Python lint after forge-ci/soldr#4486.
+extra = [
+    ["uvx", "ruff==0.15.18", "check", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install"],
+    ["uvx", "ruff==0.15.18", "format", "--check", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install"],
+    ["uvx", "--with", "pytest", "--with", "pyyaml", "basedpyright==1.40.2"],
+]
 
 # Bridge until kernal-api 0.1.32 (first release with `http-client-rustls`) is
 # on crates.io: remove this table once it is published. Pinned to an exact

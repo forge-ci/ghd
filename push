@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Run the static gate and publish through prooft. Tests run in CI."""
+
+import os
+import sys
+import tomllib
+from pathlib import Path
+
+PROOFT = "git+https://github.com/forge-ci/prooft@406c7f99b22fab11b8aee2b063eea33741e15fb5"
+with Path("ci.toml").open("rb") as config:
+    repo, ref = tomllib.load(config)["linter"].split("@", 1)
+CI_LINT = f"git+https://github.com/{repo}@{ref}"
+os.execvp("uvx", ["uvx", "--with", CI_LINT, "--from", PROOFT, "prooft", "--push", *sys.argv[1:]])

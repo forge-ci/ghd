@@ -42,6 +42,7 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,16 +106,7 @@ def cmd_rust_test(_args: argparse.Namespace) -> int:
 
 
 def cmd_python_sync(_args: argparse.Namespace) -> int:
-    """Editable-install the project through the real Soldr PEP 517 backend
-    (builds `_native` in place under `src/ghd/` and
-    bundles `ghd-cli`) -- WITHOUT running any tests. Split out from
-    `cmd_python_test` (below) so the `pylint` gate (GEN-004; needs
-    `_native` importable for `extension-pkg-allow-list`) can depend on
-    just this, unconditionally, independent of whether the `unit` suite
-    is selected (ci.yml#6 round-4B suite gating: `[no-test]` skips the
-    test steps below, never packaging/lint). See `_run_isolated_soldr`'s
-    docstring for why the nested `uv sync` needs an isolated soldr root.
-    """
+    """Build the extension and editable install used by the Python tests."""
     return _run_isolated_soldr(["uv", "sync", "--frozen"])
 
 
@@ -163,6 +155,66 @@ def cmd_wheel_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_static(_args: argparse.Namespace) -> int:
+    """Check the fast lane's build and wheel without executing its tests."""
+    with tempfile.TemporaryDirectory(prefix="ghd-static-") as scratch:
+        work = Path(scratch)
+        artifacts = str(work / "cargo-messages.jsonl")
+        commands = (
+            ["soldr", "cargo", "check", "--workspace", "--locked", "--all-targets"],
+            [
+                "soldr",
+                "cargo",
+                "test",
+                "--workspace",
+                "--locked",
+                "--all-targets",
+                "--no-run",
+            ],
+            [sys.executable, __file__, "build-json", "--out", artifacts],
+            [
+                sys.executable,
+                "-m",
+                "ci_lint",
+                "units",
+                "--repo",
+                ".",
+                "--artifacts",
+                artifacts,
+            ],
+            [
+                sys.executable,
+                "-m",
+                "ci_lint",
+                "tests",
+                "size",
+                "--repo",
+                ".",
+                "--artifacts",
+                artifacts,
+            ],
+            [sys.executable, __file__, "wheel-build", "--out", scratch],
+        )
+        for command in commands:
+            result = _run(command)
+            if result:
+                return result
+        wheel = next(work.glob("*.whl"))
+        return _run(
+            [
+                sys.executable,
+                "-m",
+                "ci_lint",
+                "wheel",
+                "check",
+                "--repo",
+                ".",
+                "--wheel",
+                str(wheel),
+            ]
+        )
+
+
 def cmd_wheel_install(args: argparse.Namespace) -> int:
     """Clean-venv install of the built wheel — proves the packaged
     artifact, not the source tree, imports and runs (`PKG-001`)."""
@@ -204,6 +256,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("wheel-build")
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_wheel_build)
+
+    p = sub.add_parser("static")
+    p.set_defaults(func=cmd_static)
 
     p = sub.add_parser("wheel-install")
     p.add_argument("--wheel-dir", required=True)

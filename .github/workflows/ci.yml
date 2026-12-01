@@ -21,6 +21,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('release {0}', 
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, closed]
+  merge_group:
   push:
     branches: [main]
   schedule:
@@ -55,27 +56,32 @@ jobs:
     # Verify trust and query Signal on an independent runner.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       trusted: ${{ steps.verify.outputs.trusted }}
       pool-unavailable: ${{ steps.signal.outputs.pool-unavailable }}
-      skip_fast: ${{ steps.verify.outputs.skip_fast }}
       skip_dylint: ${{ steps.verify.outputs.skip_dylint }}
     steps:
       - name: Checkout source history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Checkout CI policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
       - name: Verify local gate and decide per-job skips
         id: verify
         env:
           PYTHONPATH: .ci-lint
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 -P -m ci_lint local-gate verify --repo . --trust --github-output
       - name: Check Signal
         id: signal
@@ -154,7 +160,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -187,7 +193,7 @@ jobs:
   # tree, and a green, fresh `fast` run on that PR head. A squash-merge
   # batch or a drifted tree leaves every lane running.
   #
-  # Only `fast` is proven and only `fast` is skipped. `dylint` and the
+  # Verified hosted test evidence can reuse `fast`. `dylint` and the
   # platform lanes are the default-branch cache writers and keep running on
   # every push, so the caches PRs restore from stay warm; skipping them
   # would pay back the saving many times over downstream.
@@ -213,7 +219,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -259,7 +265,7 @@ jobs:
     # writer flows) -- the plain default `if:` (implicit `success()`)
     # would otherwise skip `fast` on every PR too, since `success()` is
     # false when any `needs:` entry is skipped, not just failed.
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.fast_reused != 'true' && needs.verify.outputs.skip_fast != 'true'  && needs.reuse-decision.outputs.reuse != 'true' }}
+    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.fast_reused != 'true' && needs.reuse-decision.outputs.reuse != 'true' }}
     runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -286,7 +292,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -356,29 +362,6 @@ jobs:
           PYTHONPATH: .ci-lint
         run: python3 ci/cache_delta.py apply --build-cache-path "${{ steps.setup-soldr.outputs.build-cache-path }}" --delta-archive "${{ steps.delta-prep.outputs.delta-archive-path }}" --base-manifest "${{ steps.delta-prep.outputs.base-manifest-path }}"
 
-      # fmt, clippy, ruff and pylint run in the `dylint` job, not here: the
-      # local gate replays this job under Bosn, and lint never runs under
-      # Bosn (the host `lint` lane runs them through `soldr lint` + uv).
-      - name: Build + capture compiler-artifact JSON
-        run: python3 ci/fast.py build-json --out ${{ runner.temp }}/cargo-messages.jsonl
-
-      - name: ci_lint units (compile-unit discipline, RUST-011/RUST-012)
-        env:
-          PYTHONPATH: .ci-lint
-        run: python3 -m ci_lint units --repo . --artifacts ${{ runner.temp }}/cargo-messages.jsonl
-
-      - name: ci_lint tests size (test-binary budget, RUST-012)
-        env:
-          PYTHONPATH: .ci-lint
-        run: python3 -m ci_lint tests size --repo . --artifacts ${{ runner.temp }}/cargo-messages.jsonl
-
-      # Round-4B suite gating: `[no-test]` (ci.toml [tags].no-test removes
-      # EVERY suite, including the required `unit`/`smoke` ones -- that
-      # sentinel removal is exactly what makes the run non-mergeable, per
-      # `ci_lint gate`) skips these two test steps. Packaging (build,
-      # wheel, install, smoke) and lint/Dylint are NOT suite-gated and
-      # always run -- an un-mergeable `[no-test]` run still proves the
-      # artifact builds.
       - name: Run Rust tests (unit suite, when selected)
         if: contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'unit')
         run: python3 ci/fast.py rust-test
@@ -399,12 +382,6 @@ jobs:
       - name: Build wheel (soldr wheel, bundles ghd-cli)
         id: wheel-build
         run: python3 ci/fast.py wheel-build --out dist/fast-lane
-
-      - name: ci_lint wheel check (PKG-003/004/005, static)
-        env:
-          PYTHONPATH: .ci-lint
-          WHEEL_PATH: ${{ steps.wheel-build.outputs.wheel-path }}
-        run: python3 -m ci_lint wheel check --repo . --wheel "$WHEEL_PATH"
 
       - name: Clean-venv wheel install
         run: python3 ci/fast.py wheel-install --wheel-dir dist/fast-lane --venv .venv-smoke --python 3.11
@@ -486,55 +463,32 @@ jobs:
           save-cache: ${{ needs.precheck.outputs.cache_save }}
           cache-suffix: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.cache_key_pr || '' }}
 
-      # The repository's remote lint job: the plan requires `dylint`, so
-      # fmt, clippy, ruff and pylint live here too, never in the
-      # Bosn-replayed `fast` job. The local gate's host `lint` lane
-      # (ci/local_gate.py: `soldr lint` + ruff/pylint via uv) attests it.
-      - name: fmt
-        run: ./ci.py fmt
-
-      - name: clippy
-        run: ./ci.py clippy
-
-      # ci-lint's GEN-004 scans this job's `run:` lines by their literal
-      # shell tokens (a `python3 ci/<x>.py` line is followed one level
-      # into that script's own literal `subprocess.run([...])` argv --
-      # ci/gates/ruff.py's variable-built `cmd` list, and its pinned
-      # RUFF_PIN constant, are each NOT a literal at that call site, so
-      # GEN-004 cannot see through `./ci.py ruff`). These two steps are
-      # therefore the literal, GEN-004-visible form; `./ci.py ruff`
-      # (ci/gates/ruff.py, same RUFF_PIN/targets) stays available for
-      # local dev (`./ci.py all`) and must be kept in sync by hand if
-      # either changes.
-      - name: ruff check (GEN-004; import-sort I rules via pyproject.toml)
-        run: uv run --no-project --with ruff==0.15.18 ruff check --config pyproject.toml src tests ci action ci.py lint test install
-
-      - name: ruff format --check (GEN-004)
-        run: uv run --no-project --with ruff==0.15.18 ruff format --check --config pyproject.toml src tests ci action ci.py lint test install
-
-      # `_native` must be importable for pylint's
-      # `--extension-pkg-allow-list`.
-      - name: Sync Python env (builds `_native` for pylint)
-        run: python3 ci/fast.py python-sync
-
-      # Same GEN-004 note as the ruff steps: this is the literal,
-      # AST-visible form; `./ci.py pylint` (ci/gates/pylint.py, same
-      # PYLINT_PIN/targets/allow-list) stays available for local dev.
-      - name: pylint (GEN-004)
-        run: uv run --no-project --with pylint==4.0.9 --with pytest python3 -m pylint src ci tests action --extension-pkg-allow-list=ghd._native
+      - name: Checkout CI policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: zackees/ci.yml
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
+          path: .ci-lint
+          persist-credentials: false
 
       - name: Install aarch64 Linux cross gcc (ring's C build)
         run: python3 ci/install_cross_gcc.py
 
-      - name: Dylint -- host + every declared cross target
-        # Linux TLS is rustls (ghd-daemon's manifest), whose `ring` build
-        # script compiles C even under a check-only pass; the aarch64 Linux
-        # pass needs a real cross gcc (installed above). macOS/Windows use
-        # native TLS and compile no C.
+      - name: Check repository policy and action metadata
+        env:
+          PYTHONPATH: .ci-lint
+        run: python3 ci/local_gate.py --lane lint
+
+      - name: Check and compile test targets and validate the wheel
+        env:
+          PYTHONPATH: .ci-lint
+        run: python3 ci/local_gate.py --lane compile
+
+      - name: Soldr lint (Rust and Python)
         env:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_musl: aarch64-linux-gnu-gcc
-        run: python3 ci/dylint.py --shape multi-target --results-out ${{ runner.temp }}/dylint-results.json
+        run: python3 ci/local_gate.py --lane py-static
 
   # Job id MUST be exactly "platform-build" (ci_lint gate's required-job-id
   # convention). One Linux job per non-default-platform lane still needing
@@ -572,7 +526,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -681,7 +635,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -806,7 +760,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -922,7 +876,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -1050,7 +1004,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -1150,7 +1104,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -1218,7 +1172,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -1286,7 +1240,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -1331,6 +1285,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
       # Read-only Actions API access for `ci_lint gate --reuse`'s live
       # re-verification of any job this run accepted as "skipped because
       # reused" (GET /repos/.../actions/jobs/{id}) -- round 3A "Reuse
@@ -1347,7 +1302,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -1373,3 +1328,34 @@ jobs:
           # ci_lint gate --reuse's live verification.
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 ci/ci_ok.py
+
+
+  # A queue entry finishes its cache maintenance after all consumers.
+  cache-janitor:
+    name: Cache janitor (merge queue)
+    needs: [verify, precheck, cache-maint, reuse-decision, pool, fast, dylint, platform-build, platform-run, release-guard, release-linux-x64, release-musl-build, release-musl-smoke, release-verify, publish, release-handoff, perf, init, ci-ok]
+    if: ${{ always() && github.event_name == 'merge_group' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    concurrency:
+      group: cache-janitor
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout CI policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: zackees/ci.yml
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
+          path: .ci-lint
+          persist-credentials: false
+      - name: Visit stale cache entries after queue checks
+        env:
+          PYTHONPATH: .ci-lint
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -P -m ci_lint cache janitor --repo . --max-deletes 100
