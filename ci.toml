@@ -2,7 +2,7 @@
 # Nothing here generates YAML: it bounds what the YAML may do and decides what each run selects.
 schema  = 3
 profile = "rust-pypi-app"
-linter  = "zackees/ci.yml@551cd2f29220787bed92002bf2de5822ae050159"      # the exact ci-lint commit precheck runs
+linter  = "zackees/ci.yml@eebef02a4828467adde0ab97df15c7672683c45c"      # the exact ci-lint commit precheck runs
 
 # ── Platforms ────────────────────────────────────────────────────────────────
 # Every platform compiles on linux (Soldr cross) and executes on its own runner.
@@ -248,7 +248,7 @@ max-age-hours  = 24
 
 # ── Allowlists ───────────────────────────────────────────────────────────────
 [allow]
-workflows         = { "ci.yml" = ["pull_request", "push:main", "schedule", "workflow_dispatch"], "ci-pre.yml" = ["workflow_call"], "auto-release.yml" = ["push:main", "workflow_dispatch"] }
+workflows         = { "ci.yml" = ["pull_request", "merge_group", "push:main", "schedule", "workflow_dispatch"], "ci-pre.yml" = ["workflow_call"], "auto-release.yml" = ["push:main", "workflow_dispatch"] }
 actions           = ["actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/cache", "zackees/setup-soldr", "astral-sh/setup-uv", "pypa/gh-action-pypi-publish", "forge-ci/ci.yml"]
 # "plan" (round-4B): the wrapper's save-cache input must be an expression
 # derived from the precheck plan (needs.precheck.outputs.cache_save, passed
@@ -272,7 +272,7 @@ setup-uv          = { require = { save-cache = "plan" } }
 # mock-publish token -- SEC-002 additionally always requires that grant
 # be paired with `environment: pypi` on the `publish` job specifically,
 # allowlisted here or not.
-permissions       = { "actions: write" = ["cache-maint", "precheck", "fast", "cache-janitor", "prepare", "release-handoff"], "contents: write" = ["github-release"], "id-token: write" = ["publish"], "pull-requests: read" = ["reuse-decision"] }
+permissions       = { "actions: write" = ["cache-maint", "precheck", "fast", "cache-janitor", "prepare", "release-handoff"], "contents: write" = ["github-release"], "id-token: write" = ["publish"], "pull-requests: read" = ["reuse-decision", "verify", "ci-ok"] }
 tools             = ["soldr", "uv", "python3", "yq", "git", "gh"]
 secrets           = []
 platform-selector = "crates/private/ghd-platform/src/lib.rs"   # the ONE file allowed to select on host

@@ -184,7 +184,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -240,7 +240,7 @@ jobs:
   # required job restores. Prints a before/after table.
   cache-janitor:
     name: cache-janitor
-    if: github.event_name != 'pull_request' || github.event.action == 'closed' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.action == 'closed' || github.event.pull_request.head.repo.full_name == github.repository)
     env:
       CI_REMOTE_ONLY: Maintains live GitHub Actions caches; local build caches are audited separately
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
@@ -260,7 +260,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 
@@ -301,7 +301,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
           path: .ci-lint
           persist-credentials: false
 

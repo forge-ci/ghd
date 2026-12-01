@@ -30,19 +30,16 @@ def _gate() -> dict:
 
 def test_declared_lanes_match_script() -> None:
     gate = _gate()
-    assert tuple(gate["lanes"]) == local_gate.LANES
+    assert tuple(gate["lanes"]) == local_gate.LOCAL_LANES
     for lane_id, lane in gate["lanes"].items():
         assert lane["run"] == [*gate["run"], "--lane", lane_id]
 
 
 def test_lint_lane_runs_soldr_lint_and_python_lint_on_host() -> None:
-    assert local_gate.lane_commands("lint") == [
+    assert local_gate.lane_commands("py-static") == [
         ["soldr", "lint", "rust", "--check", "--cross-dylint"],
-        ["python3", "ci/gates/ruff.py"],
-        ["python3", "ci/fast.py", "python-sync"],
-        ["python3", "ci/gates/pylint.py"],
     ]
-    tools = _gate()["lanes"]["lint"]["tools"]
+    tools = _gate()["lanes"]["py-static"]["tools"]
     assert "soldr" in tools
     assert "bosn" not in tools
 
@@ -62,7 +59,8 @@ def test_no_whole_workflow_full_run() -> None:
 
 def test_trust_credits_dylint_to_lint_lane() -> None:
     trust = _gate()["trust"]
-    assert trust["covered-by"]["ci.yml:dylint"] == ["lint"]
+    assert trust["covered-by"]["ci.yml:dylint"] == ["lint", "compile", "py-static"]
+    assert "ci.yml:fast" not in trust["skip"]
 
 
 def test_act_refuses_lint_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,11 +73,9 @@ def test_act_refuses_lint_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 # `run:` fragments of every lint step; each must live in the `dylint` job
 # (attested by the host `lint` lane), never in the Bosn-replayed `fast` job.
 LINT_RUN_FRAGMENTS = (
-    "./ci.py fmt",
-    "./ci.py clippy",
-    "ruff check",
-    "ruff format --check",
-    "-m pylint",
+    "ci/local_gate.py --lane lint",
+    "ci/local_gate.py --lane compile",
+    "ci/local_gate.py --lane py-static",
 )
 
 

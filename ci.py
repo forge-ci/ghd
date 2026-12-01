@@ -40,7 +40,7 @@ GATE_ORDER: list[str] = [
     "clippy",
     "ruff",
     "build",
-    "pylint",
+    "basedpyright",
     "test",
     "backend_smoke",
     "action_yaml",

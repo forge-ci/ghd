@@ -1,26 +1,4 @@
-"""Local gate entry point: `python ci/local_gate.py --lane <id>`.
-
-`local-gate.toml` declares every lane as this one command plus
-`--lane <id>` (GATE-007: the lanes together are the gate). Two kinds of
-lane exist:
-
-* `precheck` and `fast` replay their `.github/workflows/ci.yml` job through
-  Bosn -> act2 (`bosn ci run ... --job <id> --json`). The process is
-  replaced by Bosn, so its `--json` report reaches stdout untouched for the
-  `[gate.replay]` evidence check.
-* `lint` runs on the host. Lint never runs under Bosn: a container
-  replay's caching semantics break this machine. `soldr lint` covers
-  formatting, Clippy (host plus every `[workspace.metadata.soldr].targets`
-  triple) and every Dylint library (`[workspace.metadata.dylint]`, also
-  per declared cross target via `--cross-dylint`); ruff and pylint then run
-  through uv exactly as `./ci.py ruff` / `./ci.py pylint` do, after
-  `ci/fast.py python-sync` builds `_native` for pylint. Together that is
-  every check the remote `ci.yml:dylint` job (the repository's lint job)
-  runs, and the Bosn-replayed `fast` job runs none of them.
-
-With no `--lane`, every lane runs in declaration order and the first failure
-stops the run.
-"""
+"""Run the host publishing checks, or replay a CI job explicitly with Bosn."""
 
 from __future__ import annotations
 
@@ -32,22 +10,25 @@ import sys
 WORKFLOW = ".github/workflows/ci.yml"
 
 BOSN_LANES = ("precheck", "fast")
-LINT_LANE = "lint"
-LANES = (*BOSN_LANES, LINT_LANE)
+LOCAL_LANES = ("lint", "compile", "py-static")
+LANES = (*LOCAL_LANES, *BOSN_LANES)
 
-
-LINT_COMMANDS: tuple[tuple[str, ...], ...] = (
-    ("soldr", "lint", "rust", "--check", "--cross-dylint"),
-    ("python3", "ci/gates/ruff.py"),
-    ("python3", "ci/fast.py", "python-sync"),
-    ("python3", "ci/gates/pylint.py"),
-)
+HOST_COMMANDS = {
+    "lint": (
+        ("python3", "-m", "ci_lint", "precheck", "--repo", ".", "--local"),
+        ("./ci.py", "loc"),
+        ("./ci.py", "action_yaml"),
+        ("./ci.py", "action_surface"),
+    ),
+    "compile": (("python3", "ci/fast.py", "static"),),
+    "py-static": (("soldr", "lint", "rust", "--check", "--cross-dylint"),),
+}
 
 
 def lane_commands(lane: str) -> list[list[str]]:
     """The argv list one lane runs, in order; the first failure stops it."""
-    if lane == LINT_LANE:
-        return [list(command) for command in LINT_COMMANDS]
+    if lane in HOST_COMMANDS:
+        return [list(command) for command in HOST_COMMANDS[lane]]
     if lane in BOSN_LANES:
         return [
             [
@@ -100,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[local_gate] cannot start {command[0]}: {error}", file=sys.stderr)
             return 1
 
-    for lane in (args.lane,) if args.lane else LANES:
+    for lane in (args.lane,) if args.lane else LOCAL_LANES:
         returncode = _run_lane(lane)
         if returncode != 0:
             return returncode
