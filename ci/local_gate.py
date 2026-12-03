@@ -33,14 +33,17 @@ WORKFLOW = ".github/workflows/ci.yml"
 
 BOSN_LANES = ("precheck", "fast")
 LINT_LANE = "lint"
-LANES = (*BOSN_LANES, LINT_LANE)
+PY_STATIC_LANE = "py-static"
+LANES = (*BOSN_LANES, LINT_LANE, PY_STATIC_LANE)
 
 
 LINT_COMMANDS: tuple[tuple[str, ...], ...] = (
     ("soldr", "lint", "rust", "--check", "--cross-dylint"),
+)
+
+PY_STATIC_COMMANDS: tuple[tuple[str, ...], ...] = (
+    ("python3", "ci/gates/basedpyright.py"),
     ("python3", "ci/gates/ruff.py"),
-    ("python3", "ci/fast.py", "python-sync"),
-    ("python3", "ci/gates/pylint.py"),
 )
 
 
@@ -48,6 +51,8 @@ def lane_commands(lane: str) -> list[list[str]]:
     """The argv list one lane runs, in order; the first failure stops it."""
     if lane == LINT_LANE:
         return [list(command) for command in LINT_COMMANDS]
+    if lane == PY_STATIC_LANE:
+        return [list(command) for command in PY_STATIC_COMMANDS]
     if lane in BOSN_LANES:
         return [
             [
@@ -84,7 +89,7 @@ def _run_lane(lane: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--lane", choices=LANES, default=None)
     args = parser.parse_args(argv)
 

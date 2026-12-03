@@ -32,6 +32,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from ci.localrun.sizes import format_size
 
@@ -72,7 +73,7 @@ def _read_index(bolt_db: Path) -> list[CacheIndexEntry]:
     if not bolt_db.is_file():
         return []
     data = bolt_db.read_bytes()
-    by_id: dict[int, dict[str, object]] = {}
+    by_id: dict[int, dict[str, Any]] = {}
     for m in _RECORD_RE.finditer(data):
         try:
             obj = json.loads(m.group(0))

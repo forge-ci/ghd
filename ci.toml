@@ -1,8 +1,8 @@
-# ci.toml — this repo's CI contract. Checked and planned by ci-lint (zackees/ci.yml).
+# ci.toml — this repo's CI contract. Checked and planned by ci-lint (forge-ci/ci.yml).
 # Nothing here generates YAML: it bounds what the YAML may do and decides what each run selects.
 schema  = 3
 profile = "rust-pypi-app"
-linter  = "zackees/ci.yml@551cd2f29220787bed92002bf2de5822ae050159"      # the exact ci-lint commit precheck runs
+linter  = "forge-ci/ci.yml@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7"      # the exact ci-lint commit precheck runs
 
 # ── Platforms ────────────────────────────────────────────────────────────────
 # Every platform compiles on linux (Soldr cross) and executes on its own runner.
@@ -248,8 +248,8 @@ max-age-hours  = 24
 
 # ── Allowlists ───────────────────────────────────────────────────────────────
 [allow]
-workflows         = { "ci.yml" = ["pull_request", "push:main", "schedule", "workflow_dispatch"], "ci-pre.yml" = ["workflow_call"], "auto-release.yml" = ["push:main", "workflow_dispatch"] }
-actions           = ["actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/cache", "zackees/setup-soldr", "astral-sh/setup-uv", "pypa/gh-action-pypi-publish", "forge-ci/ci.yml"]
+workflows         = { "ci.yml" = ["pull_request", "merge_group", "push:main", "schedule", "workflow_dispatch"], "ci-pre.yml" = ["workflow_call"], "auto-release.yml" = ["push:main", "workflow_dispatch"] }
+actions           = ["actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/cache", "forge-ci/setup-soldr", "astral-sh/setup-uv", "pypa/gh-action-pypi-publish", "forge-ci/ci.yml", "forge-ci/ci.yml/actions/pool-select"]
 # "plan" (round-4B): the wrapper's save-cache input must be an expression
 # derived from the precheck plan (needs.precheck.outputs.cache_save, passed
 # through as inputs.save-cache), never a literal -- saves only fire when
@@ -282,23 +282,5 @@ platform-code     = ["crates/private/ghd-platform/src/platforms/**", "src/ghd/pl
 pypi = { auth = "oidc", environment = "pypi", mode = "mock" }
 
 # ── Exceptions: declared, reported on EVERY run, fail once expired ──────────
-# The `ci.sh` GEN-005 exception (Gate launcher kept as a bash wrapper,
-# tracked by forge-ci/ghd#15) is RESOLVED: `ci.sh` is
-# removed and `./ci.py` is directly executable via its own PEP 723
-# shebang. The one `[[exceptions]]` entry is GEN-004 (below).
-
-# The two SEC-002 exceptions round-3B needed for `actions: read` (on
-# ci-pre.yml's precheck job and ci.yml's precheck-caller/ci-ok jobs)
-# are GONE as of round-4B: zackees/ci.yml@31369f5 makes `actions: read`
-# free at both the top level and per-job (the exact refinement the round-3B
-# worker report drafted upstream -- see that report and zackees/ci.yml#6).
-
-# Lint never runs under bosn (GATE-016): the local gate replays jobs.fast
-# under Bosn, so ruff/pylint (and fmt/clippy) run in the plan-required
-# dylint job and the host lint lane instead. GEN-004 hard-codes jobs.fast.
-[[exceptions]]
-rule    = "GEN-004"
-path    = ".github/workflows/ci.yml"
-reason  = "Lint never runs under bosn: ruff/pylint (with fmt/clippy) run in the plan-required dylint job and the host lint lane, because the local gate replays jobs.fast under bosn; GEN-004 hard-codes jobs.fast"
-issue   = "https://github.com/forge-ci/ghd/issues/41"
-expires = "2026-12-31"
+# No active exceptions: `ci.sh` was replaced by `./ci.py` (forge-ci/ghd#15),
+# and `GEN-004` / `GATE-020` now pass natively via `soldr lint` + basedpyright + ruff.

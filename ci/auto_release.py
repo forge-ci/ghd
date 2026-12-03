@@ -159,7 +159,8 @@ def decide(  # pylint: disable=too-many-arguments  # keyword-only inputs of one 
             tag=tag,
             reason=f"bump to {version} at {sha[:12]}",
         )
-    problem = run_problem(*fetch_run(run_id), sha)
+    run_data, jobs = fetch_run(run_id)
+    problem = run_problem(run_data, jobs, sha)
     if problem:
         raise ValueError(f"refusing to publish {tag} from run {run_id}: {problem}")
     return Decision(

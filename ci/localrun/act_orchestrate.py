@@ -40,7 +40,7 @@ def run_act(repo_root: Path, *, lanes_arg: str | None, title: str) -> int:
             [
                 "uvx",
                 "--from",
-                f"git+https://github.com/zackees/ci.yml@{pinned_sha(repo_root)}",
+                f"git+https://github.com/forge-ci/ci.yml@{pinned_sha(repo_root)}",
                 "ci-lint",
                 "local-gate",
                 "run",
