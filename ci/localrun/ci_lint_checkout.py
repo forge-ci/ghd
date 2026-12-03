@@ -21,7 +21,7 @@ from pathlib import Path
 
 import tomllib
 
-CI_LINT_REMOTE = "https://github.com/zackees/ci.yml.git"
+CI_LINT_REMOTE = "https://github.com/forge-ci/ci.yml.git"
 _LINTER_RE = re.compile(r"^([\w.-]+/[\w.-]+)@([0-9a-fA-F]{40})$")
 
 

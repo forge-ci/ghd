@@ -180,11 +180,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The pinned checkout runs on both GitHub and Bosn → act2.
-      - name: Checkout ci-lint (zackees/ci.yml, pinned -- ci.toml `linter`)
+      - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          repository: forge-ci/ci.yml
+          ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
           path: .ci-lint
           persist-credentials: false
 
@@ -256,11 +256,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The pinned checkout runs on both GitHub and Bosn → act2.
-      - name: Checkout ci-lint (zackees/ci.yml, pinned -- ci.toml `linter`)
+      - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          repository: forge-ci/ci.yml
+          ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
           path: .ci-lint
           persist-credentials: false
 
@@ -297,11 +297,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The pinned checkout runs on both GitHub and Bosn → act2.
-      - name: Checkout ci-lint (zackees/ci.yml, pinned -- ci.toml `linter`)
+      - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: zackees/ci.yml
-          ref: 551cd2f29220787bed92002bf2de5822ae050159
+          repository: forge-ci/ci.yml
+          ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
           path: .ci-lint
           persist-credentials: false
 

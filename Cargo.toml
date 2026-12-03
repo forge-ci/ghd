@@ -45,17 +45,24 @@ expect_used = "warn"
 # `#[expect(clippy::<lint>, reason = "...")]`, never `allow`.
 cognitive_complexity = "warn"
 too_many_lines = "warn"
+# Async lock-safety ratchet (forge-ci/ci.yml#413, RUST-019).
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+await_holding_invalid_type = "deny"
 
-# Keep third-party crates release-grade even in the dev profile.
-# `cargo build` (no --release) compiles first-party crates unoptimized
-# for fast iteration; third-party deps (pyo3, serde, etc.) are compiled
-# once and cached at opt-level 3 so the runtime hot path stays as fast
-# as a release build. This is what makes "default to dev for local
-# iteration" safe — see fbuild#744 (~5x faster Rust-edit rebuild on
-# fbuild's workspace) and forge-ci/ghd#2.
+# forge-ci/ci.yml#585 (RUST-035) canonical third-party dependency profile.
+# Workspace crates keep their own [profile.dev] / [profile.test] settings;
+# `package."*"` matches every non-workspace dependency so sister repos share
+# identical rustc cache keys across zccache and soldrix bases.
 [profile.dev.package."*"]
-opt-level = 3
 debug = false
+opt-level = 0
+codegen-units = 256
+
+[profile.test.package."*"]
+debug = false
+opt-level = 0
+codegen-units = 256
 
 # The set of targets ci.toml declares under [platforms]. ci-lint checks
 # these two lists stay identical (CT-* in ci.yml#6 precheck group 1) and
@@ -83,10 +90,15 @@ targets = [
 [workspace.metadata.dylint]
 libraries = [{ path = "dylints/platform_boundary" }]
 
-# `soldr lint` (the local-gate `lint` lane; lint never runs under Bosn):
-# rustfmt check, Clippy, then every Dylint library declared above.
+# Unified `soldr lint` manifest (RUST-034, GATE-020): rustfmt check, Clippy,
+# Dylint across all declared targets (`--cross-dylint`), plus GATE-020 Python static checks.
 [workspace.metadata.soldr.lint]
 steps = ["fmt", "clippy", "dylint"]
+extra = [
+    ["uv", "run", "--no-project", "--with", "basedpyright", "--with", "pytest", "--with", "pyyaml", "basedpyright"],
+    ["uv", "run", "--no-project", "--with", "ruff==0.15.18", "ruff", "check", "--config", "pyproject.toml", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"],
+    ["uv", "run", "--no-project", "--with", "ruff==0.15.18", "ruff", "format", "--check", "--config", "pyproject.toml", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"],
+]
 
 # Bridge until kernal-api 0.1.32 (first release with `http-client-rustls`) is
 # on crates.io: remove this table once it is published. Pinned to an exact

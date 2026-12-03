@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGETS = ["src", "tests", "ci", "action", "ci.py", "lint", "test", "install"]
+TARGETS = ["src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"]
 
 # Bump deliberately when you want to adopt a newer ruff. Don't loosen
 # this to a range — see the docstring.

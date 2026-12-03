@@ -38,9 +38,10 @@ def test_declared_lanes_match_script() -> None:
 def test_lint_lane_runs_soldr_lint_and_python_lint_on_host() -> None:
     assert local_gate.lane_commands("lint") == [
         ["soldr", "lint", "rust", "--check", "--cross-dylint"],
+    ]
+    assert local_gate.lane_commands("py-static") == [
+        ["python3", "ci/gates/basedpyright.py"],
         ["python3", "ci/gates/ruff.py"],
-        ["python3", "ci/fast.py", "python-sync"],
-        ["python3", "ci/gates/pylint.py"],
     ]
     tools = _gate()["lanes"]["lint"]["tools"]
     assert "soldr" in tools
@@ -62,7 +63,7 @@ def test_no_whole_workflow_full_run() -> None:
 
 def test_trust_credits_dylint_to_lint_lane() -> None:
     trust = _gate()["trust"]
-    assert trust["covered-by"]["ci.yml:dylint"] == ["lint"]
+    assert trust["covered-by"]["ci.yml:dylint"] == ["lint", "py-static"]
 
 
 def test_act_refuses_lint_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -72,15 +73,9 @@ def test_act_refuses_lint_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert act_orchestrate.run_act(tmp_path, lanes_arg=None, title="[ci-full] x") == 1
 
 
-# `run:` fragments of every lint step; each must live in the `dylint` job
-# (attested by the host `lint` lane), never in the Bosn-replayed `fast` job.
-LINT_RUN_FRAGMENTS = (
-    "./ci.py fmt",
-    "./ci.py clippy",
-    "ruff check",
-    "ruff format --check",
-    "-m pylint",
-)
+# `run:` fragments of the unified lint step; it must live in the `dylint` job
+# (attested by the host `lint` + `py-static` lanes), never in the Bosn-replayed `fast` job.
+LINT_RUN_FRAGMENTS = ("soldr lint rust --check --cross-dylint",)
 
 
 def _run_lines(workflow: str, job: str, next_job: str) -> list[str]:

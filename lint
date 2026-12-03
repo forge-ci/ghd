@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def main() -> int:
-    for gate in ("fmt", "clippy", "ruff"):
+    for gate in ("fmt", "clippy", "ruff", "basedpyright"):
         rc = subprocess.run(
             [str(ROOT / "ci.py"), gate], cwd=ROOT, check=False
         ).returncode
