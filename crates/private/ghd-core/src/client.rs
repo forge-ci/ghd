@@ -20,17 +20,32 @@ const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// `(status, body)` from the daemon, starting it if it is not running.
 pub fn call(method: &str, path: &str, body: &[u8]) -> io::Result<(u16, Vec<u8>)> {
-    match endpoint::read().and_then(|ep| send(&ep, method, path, body)) {
+    call_with_timeout(method, path, body, READ_TIMEOUT)
+}
+
+pub(crate) fn call_with_timeout(
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> io::Result<(u16, Vec<u8>)> {
+    match endpoint::read().and_then(|ep| send(&ep, method, path, body, timeout)) {
         // 401: the port now belongs to another daemon. Start ours; the start
         // path uses only a daemon that passes the protocol handshake.
         Ok(reply) if reply.0 != 401 => Ok(reply),
-        _ => send(&start_daemon()?, method, path, body),
+        _ => send(&start_daemon()?, method, path, body, timeout),
     }
 }
 
-fn send(ep: &Endpoint, method: &str, path: &str, body: &[u8]) -> io::Result<(u16, Vec<u8>)> {
+fn send(
+    ep: &Endpoint,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> io::Result<(u16, Vec<u8>)> {
     let mut stream = TcpStream::connect(("127.0.0.1", ep.port))?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\
          Content-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -87,7 +102,7 @@ fn dechunk(mut data: &[u8]) -> Option<Vec<u8>> {
 
 /// The handshake: the daemon answers health with this build's exact protocol.
 fn compatible(ep: &Endpoint) -> bool {
-    matches!(send(ep, "GET", "/v1/health", &[]),
+    matches!(send(ep, "GET", "/v1/health", &[], READ_TIMEOUT),
         Ok((200, body)) if body == endpoint::health_body().as_bytes())
 }
 

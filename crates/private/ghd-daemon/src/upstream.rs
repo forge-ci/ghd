@@ -28,11 +28,13 @@ pub struct Counters {
     /// `api graphql` calls that went upstream.
     pub graphql_passthrough: AtomicU64,
     pub core_remaining: AtomicI64,
+    pub core_reset: AtomicI64,
 }
 
 pub struct Upstream {
     http: http::Client,
     auth: String,
+    pub(crate) api: String,
     pub counters: Counters,
     batches: Mutex<HashMap<(String, String), Batch>>,
     window: Duration,
@@ -57,6 +59,7 @@ impl Upstream {
         Ok(Self {
             http: http::Client::new(limits)?,
             auth: format!("Bearer {token}"),
+            api: API.into(),
             counters: Counters::default(),
             batches: Mutex::new(HashMap::new()),
             window,
@@ -69,7 +72,16 @@ impl Upstream {
         path: &str,
         etag: Option<&str>,
     ) -> io::Result<(u16, Option<String>)> {
-        let url = format!("{API}{path}");
+        let (status, etag, _) = self.conditional_get(path, etag).await?;
+        Ok((status, etag))
+    }
+
+    pub(crate) async fn conditional_get(
+        &self,
+        path: &str,
+        etag: Option<&str>,
+    ) -> io::Result<(u16, Option<String>, Vec<u8>)> {
+        let url = format!("{}{path}", self.api);
         let mut headers = vec![
             ("Authorization", self.auth.as_str()),
             ("User-Agent", USER_AGENT),
@@ -94,12 +106,16 @@ impl Upstream {
         {
             self.counters.core_remaining.store(left, Ordering::Relaxed);
         }
-        response.into_bytes().await?;
+        if let Some(reset) = header_str(&response, "x-ratelimit-reset").and_then(|v| v.parse().ok())
+        {
+            self.counters.core_reset.store(reset, Ordering::Relaxed);
+        }
+        let body = response.into_bytes().await?;
         match status {
             304 => self.counters.sentinel_304.fetch_add(1, Ordering::Relaxed),
             _ => self.counters.sentinel_200.fetch_add(1, Ordering::Relaxed),
         };
-        Ok((status, new_etag))
+        Ok((status, new_etag, body))
     }
 
     /// Fetch one PR's fields, sharing a single GraphQL query with every other

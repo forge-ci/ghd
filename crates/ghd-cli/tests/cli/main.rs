@@ -74,7 +74,7 @@ fn help_lists_the_subcommands() {
     let output = run(&["--help"]);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for sub in ["pr view", "stats", "daemon"] {
+    for sub in ["pr view", "wait pr", "wait run", "stats", "daemon"] {
         assert!(stdout.contains(sub), "--help is missing {sub:?}: {stdout}");
     }
 }
@@ -84,4 +84,83 @@ fn pr_view_without_a_number_fails_before_any_network_call() {
     let output = run(&["pr", "view", "-R", "o/r", "--json", "state"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("missing PR number"));
+}
+
+#[test]
+fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("installed test binary");
+    let root = std::env::temp_dir().join(format!("ghd-cli-wait-test-{}", std::process::id()));
+    std::fs::create_dir(&root).expect("test state root");
+    let endpoint = ghd::endpoint::versioned("endpoint");
+    // The platform facade selects one of these two layouts.
+    let dirs = [
+        root.join("ghd"),
+        root.join("Library/Application Support/ghd"),
+    ];
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).expect("test state directory");
+    }
+    for (status, exit, outcome) in [
+        (200, 0, "matched"),
+        (408, 4, "timeout"),
+        (409, 10, "failure"),
+    ] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("mock daemon listener");
+        let port = listener.local_addr().expect("listener address").port();
+        for dir in &dirs {
+            std::fs::write(dir.join(&endpoint), format!("{port} mock-ipc")).expect("mock endpoint");
+        }
+        let json = format!(r#"{{"outcome":"{outcome}"}}"#);
+        let body = json.clone();
+        let daemon = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("CLI connection");
+            let mut request = BufReader::new(&mut stream);
+            let mut line = String::new();
+            request.read_line(&mut line).expect("request line");
+            assert!(line.starts_with("POST /v1/wait "));
+            let mut length = 0;
+            loop {
+                line.clear();
+                let read = request.read_line(&mut line).expect("request header");
+                assert_ne!(read, 0, "truncated request headers");
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("Content-Length: ") {
+                    length = value.trim().parse().expect("content length");
+                }
+            }
+            request
+                .read_exact(&mut vec![0; length])
+                .expect("request body");
+            write!(
+                stream,
+                "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("mock response");
+        });
+        let output = Command::new(&bin)
+            .env("XDG_STATE_HOME", &root)
+            .env("LOCALAPPDATA", &root)
+            .env("HOME", &root)
+            .args([
+                "wait",
+                "pr",
+                "owner/repo#7",
+                "--until",
+                "merged",
+                "--timeout",
+                "0",
+            ])
+            .output()
+            .expect("run wait");
+        assert_eq!(output.status.code(), Some(exit));
+        assert_eq!(output.stdout, format!("{json}\n").as_bytes());
+        daemon.join().expect("served the wait");
+    }
+    std::fs::remove_dir_all(root).expect("remove mock state");
 }

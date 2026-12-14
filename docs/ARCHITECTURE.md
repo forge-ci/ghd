@@ -76,12 +76,16 @@ Load-bearing pieces:
 - reaches the OS only via `crate::platform::*` (aliased from
   `ghd-platform`)
 - the unit of behavior consistency between the CLI and Python surfaces
+- validates wait targets and sends them over the versioned loopback IPC
 
 ### `crates/private/ghd-daemon`
 
-- an optional capability (JSON encoding of the version banner) that is
-  a whole crate, not a `#[cfg(feature)]` branch inside `ghd-core`
-- no third-party dependencies — hand-rolled, deliberately
+- owns the HTTP server, GitHub read cache, and watch subscriptions
+- shares one Signal `/v1/wait` long poll per active target and condition.
+  Signal's separate ledger event feed covers workflow events. PR and check
+  waits use the callback cache behind `/v1/wait`
+- uses the existing conditional REST transport for degraded waits, caching
+  snapshots and reserving the last 300 core requests for other uses
 
 ### `crates/private/ghd-platform`
 
