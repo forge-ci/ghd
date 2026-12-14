@@ -67,6 +67,10 @@ struct State {
     started: Instant,
 }
 
+#[expect(
+    deprecated,
+    reason = "the daemon runtime serves for the lifetime of the process"
+)]
 pub fn run() -> io::Result<()> {
     let gh_token = ghd_core::client::github_token()?;
     let runtime = RuntimeBuilder::multi_thread().enable_all().build()?;
@@ -152,6 +156,10 @@ fn failure(status: u16, error: String) -> Response {
     )
 }
 
+#[expect(
+    deprecated,
+    reason = "concurrent reads share one in-flight cache refresh"
+)]
 async fn pr_view(state: &State, body: &[u8]) -> Response {
     let Ok(req) = PrViewRequest::decode(body) else {
         return failure(400, "malformed request".into());
@@ -279,6 +287,10 @@ fn graphql_answer(json: Vec<u8>, source: &str) -> Response {
     )
 }
 
+#[expect(
+    deprecated,
+    reason = "concurrent GraphQL calls share one in-flight cache refresh"
+)]
 async fn graphql(state: &State, body: &[u8]) -> Response {
     let failed = |status, error: String| {
         graphql_reply(

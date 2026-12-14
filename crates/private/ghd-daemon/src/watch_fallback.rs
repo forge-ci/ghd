@@ -93,6 +93,10 @@ impl Fallback {
         reset <= now as i64 || counters.core_remaining.load(Ordering::Relaxed) >= CORE_FLOOR
     }
 
+    #[expect(
+        deprecated,
+        reason = "the outer watch deadline bounds cache and request waits"
+    )]
     async fn get(&self, path: String, initial_target: bool) -> Result<Arc<Object>, SnapshotError> {
         use SnapshotError::Unavailable;
         let slot = {
@@ -236,6 +240,7 @@ impl Fallback {
         })
     }
 
+    #[expect(deprecated, reason = "queue admission is recorded atomically")]
     async fn report_queue(&self, key: &Key, id: Option<u64>) -> bool {
         let Some(id) = id else {
             return true;
@@ -253,6 +258,10 @@ impl Fallback {
             .is_none_or(|(previous, _)| previous != id)
     }
 
+    #[expect(
+        deprecated,
+        reason = "queue admission uses the same lock as report_queue"
+    )]
     pub async fn reported_queue(&self, key: &Key) -> bool {
         key.until.is_empty()
             && self
