@@ -52,7 +52,7 @@ $ ghd pr view 2138 -R talos-hq/clud --json number,state,title,mergedAt
 }
 ```
 
-The daemon starts itself on first use; there is nothing to configure.
+The daemon starts itself on first use. Push-driven waits use the Signal reader credential listed under Configuration.
 
 > **PyPI:** the `ghd` name on PyPI is only a 0.0.0 reservation today.
 > `pip install ghd` will work with the first real release.
@@ -90,6 +90,8 @@ ghd gh <gh args...>                                 a drop-in gh: native when gh
                                                     understands it, else the real gh
 ghd pr view <number> [-R owner/repo] --json f1,f2   like `gh pr view --json`
 ghd api graphql -f query=... [-f k=v] [-F k=v]      like `gh api graphql`
+ghd wait pr OWNER/REPO#NUMBER --until merged|checks_done|closed [--timeout SECONDS]
+ghd wait run OWNER/REPO#RUN_ID --until completed [--timeout SECONDS]
 ghd stats                                           what the daemon saved
 ghd daemon                                          run the daemon (auto-started)
 ghd --version | --help
@@ -123,11 +125,22 @@ ghd --version | --help
   returns data from before a write.
 - A body with `errors` is printed and the command exits 1, as with gh.
 
+**`ghd wait`**
+- Prints one Signal-shaped JSON object. Exit codes are `0` for a match, `4`
+  for timeout and `10` for failure. A merge wait fails when the PR closes
+  without merging. A response with failing checks also exits `10`.
+- `--timeout` accepts 0–1800 seconds and defaults to 1800. The daemon shares an
+  active Signal wait across callers watching the same resource and condition.
+- Signal wakes the wait from GitHub webhooks without spending the workstation's
+  GitHub API budget. If Signal is unavailable, the daemon logs
+  `degraded=signal_unreachable` and uses budget-aware, conditional GitHub reads
+  at intervals of five minutes or more.
+
 **`ghd stats`** prints the daemon's counters as JSON: `reads`,
 `served_fresh`, `sentinel_304_free`, `sentinel_200`, `graphql_queries`,
 `graphql_prs_fetched`, `graphql_points_spent`, `api_graphql_upstream`,
-`api_graphql_served_fresh`, `graphql_remaining`, `core_remaining` and
-`uptime_secs`.
+`api_graphql_served_fresh`, `graphql_remaining`, `core_remaining`,
+`waits_degraded` and `uptime_secs`.
 
 **`ghd daemon`** runs the daemon in the foreground. You rarely need it: one
 start lock means concurrent cold clients start exactly one daemon.
@@ -139,6 +152,7 @@ start lock means concurrent cold clients start exactly one daemon.
 | `GHD_FRESH_MS` | fresh window in milliseconds (default 2000), read once at daemon start |
 | `GHD_DEBUG` | when set, prints which step (`fresh`, `revalidated`, `fetched`) answered each read |
 | `GHD_EXE` | the `ghd` executable used to start the daemon, if not the current one |
+| `GHD_SIGNAL_TOKEN_FILE` | path to the organization-scoped Signal reader token file (default `~/.config/ghd/signal-reader.token`), selected at daemon start |
 | `GH_TOKEN` / `GITHUB_TOKEN` | the token the daemon uses; falls back to `gh auth token` |
 
 ## Use it with agents

@@ -21,6 +21,7 @@ pub mod fields;
 pub mod graphql;
 pub mod proto;
 pub mod relay;
+pub mod wait;
 
 /// `ghd <version> (<os>)`, printed by `ghd --version`.
 pub fn version_banner() -> String {

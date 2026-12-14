@@ -10,6 +10,7 @@
 
 use crate::graphql as gql;
 use crate::upstream::{Fields, Upstream};
+use crate::watch::Watches;
 use ghd_core::endpoint::{self, Endpoint};
 use ghd_core::fields;
 use ghd_core::proto::{GraphqlRequest, GraphqlResponse, PrViewRequest, PrViewResponse};
@@ -57,6 +58,7 @@ const GRAPHQL_CACHE_MAX: usize = 4096;
 struct State {
     token: String,
     upstream: Arc<Upstream>,
+    watches: Arc<Watches>,
     cache: Mutex<HashMap<(String, String, u64), Slot>>,
     graphql: Mutex<HashMap<Vec<u8>, GraphqlSlot>>,
     graphql_fresh: AtomicU64,
@@ -71,14 +73,20 @@ pub fn run() -> io::Result<()> {
     runtime.run(async move {
         let server = Server::bind(
             SocketAddr::from(([127, 0, 0, 1], 0)),
-            http_server::Limits::default(),
+            http_server::Limits {
+                max_connections: 128,
+                handler_timeout: Duration::from_secs(1820),
+                ..http_server::Limits::default()
+            },
         )
         .await?;
         let port = server.local_addr()?.port();
         let token = new_token().await?;
+        let upstream = Arc::new(Upstream::new(gh_token, BATCH_WINDOW)?);
         let state = Arc::new(State {
             token: token.clone(),
-            upstream: Arc::new(Upstream::new(gh_token, BATCH_WINDOW)?),
+            watches: Arc::new(Watches::new(Arc::clone(&upstream))?),
+            upstream,
             cache: Mutex::new(HashMap::new()),
             graphql: Mutex::new(HashMap::new()),
             graphql_fresh: AtomicU64::new(0),
@@ -138,6 +146,7 @@ async fn route(state: &State, request: Request) -> Response {
         ("GET", "/v1/health") => text(200, &endpoint::health_body()),
         ("GET", "/v1/stats") => stats(state),
         ("POST", "/v1/pr/view") => pr_view(state, request.body()).await,
+        ("POST", "/v1/wait") => state.watches.route(request.body()).await,
         ("POST", "/v1/graphql") => graphql(state, request.body()).await,
         _ => text(404, "no such route"),
     }
@@ -349,6 +358,10 @@ fn stats(state: &State) -> Response {
     doc.insert(
         "uptime_secs".into(),
         Value::Unsigned(state.started.elapsed().as_secs()),
+    );
+    doc.insert(
+        "waits_degraded".into(),
+        Value::Unsigned(state.watches.degraded()),
     );
     doc.insert("reads".into(), n(&state.reads));
     doc.insert("served_fresh".into(), n(&state.fresh));

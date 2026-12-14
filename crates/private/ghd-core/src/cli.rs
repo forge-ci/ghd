@@ -15,6 +15,8 @@ usage:
                                                       understands it, else the real gh
   ghd pr view <number> [-R owner/repo] --json f1,f2   like `gh pr view --json`
   ghd api graphql -f query=... [-f k=v] [-F k=v]      like `gh api graphql`
+  ghd wait pr OWNER/REPO#NUMBER --until merged|checks_done|closed [--timeout SECONDS]
+  ghd wait run OWNER/REPO#RUN_ID --until completed [--timeout SECONDS]
   ghd stats                                           what the daemon saved
   ghd daemon                                          run the daemon (auto-started)
   ghd --version | --help";
@@ -27,6 +29,7 @@ pub fn run(args: &[String]) -> io::Result<ExitCode> {
         [] | ["--help" | "-h" | "help"] => done(print(USAGE)),
         ["--version" | "-V"] => done(print(&version_banner())),
         ["stats"] => done(stats()),
+        ["wait", rest @ ..] => crate::wait::run(rest),
         ["gh", rest @ ..] => gh_compatible(rest),
         ["pr", "view", rest @ ..] => done(pr_view(rest)),
         ["api", "graphql", rest @ ..] => done(crate::graphql::run(rest)),

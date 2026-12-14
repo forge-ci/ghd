@@ -67,3 +67,20 @@ pub struct GraphqlResponse {
     #[prost(string, tag = "3")]
     pub error: String,
 }
+
+/// `POST /v1/wait`. The kind and condition use Signal's query names.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct WaitRequest {
+    #[prost(string, tag = "1")]
+    pub owner: String,
+    #[prost(string, tag = "2")]
+    pub repo: String,
+    #[prost(string, tag = "3")]
+    pub kind: String,
+    #[prost(uint64, tag = "4")]
+    pub id: u64,
+    #[prost(string, tag = "5")]
+    pub until: String,
+    #[prost(uint64, tag = "6")]
+    pub timeout: u64,
+}
