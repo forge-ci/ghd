@@ -90,6 +90,7 @@ ghd gh <gh args...>                                 a drop-in gh: native when gh
                                                     understands it, else the real gh
 ghd pr view <number> [-R owner/repo] --json f1,f2   like `gh pr view --json`
 ghd api graphql -f query=... [-f k=v] [-F k=v]      like `gh api graphql`
+ghd pr-wait OWNER/REPO#NUMBER [--timeout SECONDS]
 ghd wait pr OWNER/REPO#NUMBER --until merged|checks_done|closed [--timeout SECONDS]
 ghd wait run OWNER/REPO#RUN_ID --until completed [--timeout SECONDS]
 ghd stats                                           what the daemon saved
@@ -125,7 +126,23 @@ ghd --version | --help
   returns data from before a write.
 - A body with `errors` is printed and the command exits 1, as with gh.
 
-**`ghd wait`**
+**`ghd pr-wait OWNER/REPO#NUMBER`** waits for the first decisive PR event
+and emits one JSON object with `outcome` and `terminal`. A `queued` result
+has `terminal: false`. Run the same command again to wait for the queue to
+resolve. A timeout also has `terminal: false`.
+
+| Exit code | Outcome |
+|---|---|
+| `0` | `merged` or `checks_passed` |
+| `3` | `queued` |
+| `10` | `check_failed`, `dequeued`, or `closed` |
+| `4` | `timeout` |
+
+Failed checks include their names and URLs. Older Signal deployments support
+PR and check snapshots. Queue events and required-check policy come from
+Signal's decisive endpoint.
+
+**`ghd wait`** selects an explicit condition.
 - Prints one Signal-shaped JSON object. Exit codes are `0` for a match, `4`
   for timeout and `10` for failure. A merge wait fails when the PR closes
   without merging. A response with failing checks also exits `10`.

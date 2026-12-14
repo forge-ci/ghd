@@ -1,5 +1,6 @@
 //! Low-priority, conditional GitHub reads for degraded watches.
 
+use crate::decisive;
 use crate::upstream::Upstream;
 use crate::watch::{Key, string};
 use kernal_api::async_engine::{self, Mutex};
@@ -152,13 +153,19 @@ impl Fallback {
             let outcome = match (key.until.as_str(), state) {
                 ("merged", "closed") => "failure",
                 ("merged" | "closed", "merged") | ("closed", "closed") => "matched",
-                ("checks_done", _) => self.checks(&api, head, state, &mut doc).await,
+                ("checks_done", _) | ("", "open") => {
+                    self.checks(&api, head, state, &mut doc, key.until.is_empty())
+                        .await
+                }
                 _ => "timeout",
             };
             (state.to_owned(), outcome)
         };
         doc.insert("state".into(), Value::String(state));
         doc.insert("outcome".into(), Value::String(outcome.into()));
+        if key.until.is_empty() {
+            decisive::from_snapshot(key, &mut doc);
+        }
         Some(doc)
     }
 
@@ -168,6 +175,7 @@ impl Fallback {
         head: Option<&Value>,
         state: &str,
         doc: &mut Object,
+        decisive: bool,
     ) -> &'static str {
         let unresolved = if state == "closed" {
             "failure"
@@ -194,9 +202,11 @@ impl Fallback {
         let status_pending = statuses
             .iter()
             .any(|s| string(s.get("state")) == Some("pending"));
-        failed.extend(checks.iter().filter_map(failed_check));
-        failed.extend(statuses.iter().filter_map(failed_status));
-        let pending = check_pending || status_pending;
+        failed.extend(checks.iter().filter_map(|c| failed_check(c, decisive)));
+        failed.extend(statuses.iter().filter_map(|s| failed_status(s, decisive)));
+        let pending = check_pending
+            || status_pending
+            || (decisive && checks.is_empty() && statuses.is_empty());
         let outcome = match (failed.is_empty(), pending) {
             (false, _) => "failure",
             (true, false) => "matched",
@@ -253,24 +263,41 @@ fn copy(doc: &mut Object, name: &str, value: Option<&Value>) {
     }
 }
 
-fn failed_check(check: &Object) -> Option<Value> {
+fn failed_check(check: &Object, decisive: bool) -> Option<Value> {
     let failed = string(check.get("status")) == Some("completed")
         && !matches!(
             string(check.get("conclusion"))?,
             "success" | "neutral" | "skipped"
         );
-    failed.then(|| check_failure(check.get("name"), check.get("id")))
+    failed.then(|| {
+        check_failure(
+            check.get("name"),
+            check.get("id"),
+            decisive
+                .then(|| string(check.get("details_url")).or_else(|| string(check.get("html_url"))))
+                .flatten(),
+        )
+    })
 }
 
-fn failed_status(status: &Object) -> Option<Value> {
-    matches!(string(status.get("state")), Some("error" | "failure"))
-        .then(|| check_failure(status.get("context"), None))
+fn failed_status(status: &Object, decisive: bool) -> Option<Value> {
+    matches!(string(status.get("state")), Some("error" | "failure")).then(|| {
+        check_failure(
+            status.get("context"),
+            None,
+            decisive.then(|| string(status.get("target_url"))).flatten(),
+        )
+    })
 }
 
-fn check_failure(name: Option<&Value>, check: Option<&Value>) -> Value {
-    Value::Object(Object::from([
+fn check_failure(name: Option<&Value>, check: Option<&Value>, url: Option<&str>) -> Value {
+    let mut doc = Object::from([
         ("name".into(), name.cloned().unwrap_or(Value::Null)),
         ("job_id".into(), Value::Null),
         ("check_id".into(), check.cloned().unwrap_or(Value::Null)),
-    ]))
+    ]);
+    if let Some(url) = url {
+        doc.insert("url".into(), Value::String(url.into()));
+    }
+    Value::Object(doc)
 }

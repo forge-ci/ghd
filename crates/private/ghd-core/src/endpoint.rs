@@ -22,7 +22,7 @@ pub fn state_dir() -> io::Result<PathBuf> {
 
 /// The client/daemon wire protocol. Bump it on ANY change to a request or
 /// response field or its meaning (e.g. 2: `PrViewRequest.compact`, #23).
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// `<name>-p<PROTOCOL>`: per-protocol state files (endpoint, lock, log).
 pub fn versioned(name: &str) -> String {

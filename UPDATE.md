@@ -56,7 +56,7 @@ guidance, walk this checklist so nothing rots out of sync.
    essential-rules list, hooks vs gates split, etc.).
 10. Update [LINTING.md](./LINTING.md) if the lint surface changed.
 
-After updating to a build with `ghd wait`, place the Signal reader credential
+After updating to a build with `ghd pr-wait`, place the Signal reader credential
 in `~/.config/ghd/signal-reader.token` with mode 600, or set
 `GHD_SIGNAL_TOKEN_FILE` before starting the daemon. The updated CLI starts the
 daemon on its new IPC protocol automatically.

@@ -1,5 +1,6 @@
 //! Daemon-owned flights against Signal's webhook-backed wait endpoint.
 
+use crate::decisive;
 use crate::upstream::Upstream;
 use crate::watch_fallback::Fallback;
 use ghd_core::proto::WaitRequest;
@@ -14,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+const LEGACY_INTERVAL: Duration = Duration::from_secs(5);
 const SIGNAL_URL: &str = "https://signal.forge-ci.com/v1/wait";
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -26,7 +28,7 @@ pub(crate) struct Key {
 
 impl Key {
     pub fn snapshot(&self) -> BTreeMap<String, Value> {
-        BTreeMap::from([
+        let mut doc = BTreeMap::from([
             ("repo".into(), Value::String(self.repo.clone())),
             (self.kind.clone(), Value::Unsigned(self.id)),
             ("until".into(), Value::String(self.until.clone())),
@@ -37,11 +39,15 @@ impl Key {
             ("mergeable".into(), Value::Null),
             ("conclusion".into(), Value::Null),
             ("failing_checks".into(), Value::Array(Vec::new())),
-        ])
+        ]);
+        if self.until.is_empty() {
+            decisive::normalize(self, &mut doc, "timeout");
+        }
+        doc
     }
 }
 
-type Snapshot = BTreeMap<String, Value>;
+pub(crate) type Snapshot = BTreeMap<String, Value>;
 
 struct Signal {
     http: Client,
@@ -64,15 +70,74 @@ impl Signal {
     }
 
     async fn wait(&self, key: &Key, timeout: u64) -> Option<Snapshot> {
+        let deadline = Instant::now() + Duration::from_secs(timeout);
+        // Keep the HTTP state machine out of the daemon worker's stack frame.
+        let (status, mut doc) = Box::pin(self.fetch(key, &key.until, timeout)).await?;
+        if key.until.is_empty() && status == 400 {
+            return Box::pin(self.legacy_wait(key, deadline)).await;
+        }
+        if status != 200 {
+            return None;
+        }
+        let outcome = string(doc.get("outcome"))?;
+        if key.until.is_empty() && matches!(doc.get("terminal"), Some(Value::Bool(_))) {
+            decisive::status(Some(outcome))?;
+            let outcome = outcome.to_owned();
+            decisive::normalize(key, &mut doc, &outcome);
+        } else if matches!(outcome, "matched" | "timeout" | "failure") {
+            if key.until.is_empty() {
+                decisive::from_snapshot(key, &mut doc);
+                if string(doc.get("outcome")) == Some("timeout") && Instant::now() < deadline {
+                    return Box::pin(self.legacy_wait(key, deadline)).await;
+                }
+            } else {
+                prioritize_failure(key, &mut doc);
+            }
+        } else {
+            return None;
+        }
+        Some(doc)
+    }
+
+    async fn legacy_wait(&self, key: &Key, deadline: Instant) -> Option<Snapshot> {
+        loop {
+            let (status, mut doc) = Box::pin(self.fetch(key, "checks_done", 0)).await?;
+            if status != 200
+                || !matches!(
+                    string(doc.get("outcome")),
+                    Some("matched" | "failure" | "timeout")
+                )
+            {
+                return None;
+            }
+            decisive::from_snapshot(key, &mut doc);
+            if string(doc.get("outcome")) != Some("timeout") || Instant::now() >= deadline {
+                return Some(doc);
+            }
+            async_engine::sleep(
+                LEGACY_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
+            if Instant::now() >= deadline {
+                return Some(doc);
+            }
+        }
+    }
+
+    async fn fetch(&self, key: &Key, until: &str, timeout: u64) -> Option<(u16, Snapshot)> {
         let raw = std::fs::read_to_string(self.token_file.as_ref()?).ok()?;
         let token = raw.trim();
         if token.is_empty() || token.len() > 256 || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return None;
         }
-        let url = format!(
-            "{}?repo={}&{}={}&until={}&timeout={timeout}",
-            self.url, key.repo, key.kind, key.id, key.until
+        let mut url = format!(
+            "{}?repo={}&{}={}&timeout={timeout}",
+            self.url, key.repo, key.kind, key.id
         );
+        if !until.is_empty() {
+            url.push_str("&until=");
+            url.push_str(until);
+        }
         let auth = format!("Bearer {token}");
         let response = async_engine::timeout(
             Duration::from_secs(timeout + 8),
@@ -84,21 +149,18 @@ impl Signal {
         .await
         .ok()?
         .ok()?;
-        if response.status() != 200 {
-            return None;
+        let status = response.status();
+        if status != 200 {
+            return Some((status, Snapshot::new()));
         }
-        let bytes = async_engine::timeout(Duration::from_secs(2), response.into_bytes())
+        let bytes = async_engine::timeout(Duration::from_secs(2), Box::pin(response.into_bytes()))
             .await
             .ok()?
             .ok()?;
-        let Value::Object(mut doc) = json::parse(&bytes).ok()? else {
+        let Value::Object(doc) = json::parse(&bytes).ok()? else {
             return None;
         };
-        match string(doc.get("outcome"))? {
-            "matched" | "timeout" | "failure" => prioritize_failure(key, &mut doc),
-            _ => return None,
-        }
-        Some(doc)
+        Some((status, doc))
     }
 }
 
@@ -176,11 +238,17 @@ impl Watches {
             id: req.id,
             until: req.until,
         };
+        let decisive = key.until.is_empty();
         let doc = self.wait(key, req.timeout).await;
-        let status = match string(doc.get("outcome")) {
-            Some("matched") => 200,
-            Some("failure") => 409,
-            _ => 408,
+        let outcome = string(doc.get("outcome"));
+        let status = if decisive {
+            decisive::status(outcome).unwrap_or(408)
+        } else {
+            match outcome {
+                Some("matched") => 200,
+                Some("failure") => 409,
+                _ => 408,
+            }
         };
         match json::encode(&Value::Object(doc.as_ref().clone()), Layout::Compact) {
             Ok(body) => Response::new(status, body).unwrap_or_default(),
@@ -235,7 +303,7 @@ impl Watches {
 
     async fn resolve(&self, key: Key, timeout: u64, done: Sender) {
         let deadline = Instant::now() + Duration::from_secs(timeout);
-        let doc = match self.signal.wait(&key, timeout).await {
+        let doc = match Box::pin(self.signal.wait(&key, timeout)).await {
             Some(doc) => doc,
             // Keep the HTTP and fallback state machines out of the spawned flight's stack frame.
             None => Box::pin(self.fallback.wait(&key, deadline)).await,
