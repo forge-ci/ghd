@@ -89,7 +89,9 @@ Load-bearing pieces:
   uses
 - races bounded Signal long polls against REST for callers who configure an
   origin and reader. An unavailable or unknown Signal response leaves REST
-  in charge of the same deadline
+  in charge of the same deadline. When an older Signal endpoint rejects a
+  decisive request, the daemon can use an explicit `checks_done` snapshot
+  within the same long-poll limit
 
 ### `crates/private/ghd-platform`
 

@@ -90,7 +90,7 @@ ghd gh <gh args...>                                 a drop-in gh: native when gh
                                                     understands it, else the real gh
 ghd pr view <number> [-R owner/repo] --json f1,f2   like `gh pr view --json`
 ghd api graphql -f query=... [-f k=v] [-F k=v]      like `gh api graphql`
-ghd pr-wait OWNER/REPO#NUMBER [--until merged|checks_done|closed] [--timeout SECONDS]
+ghd pr-wait OWNER/REPO#NUMBER [--timeout SECONDS]
 ghd wait pr OWNER/REPO#NUMBER --until merged|checks_done|closed [--timeout SECONDS]
 ghd wait run OWNER/REPO#RUN_ID --until completed [--timeout SECONDS]
 ghd stats                                           what the daemon saved
@@ -129,9 +129,11 @@ ghd --version | --help
 **`ghd pr-wait`**
 
 The default returns the first decisive PR outcome: merged, checks passed,
-queued, check failure, dequeued, or closed. Pass `--until merged`,
-`--until checks_done`, or `--until closed` for a specific condition.
-`ghd wait pr` accepts the same arguments. `ghd wait run` waits for completion.
+queued, check failure, dequeued, or closed. A queued result has
+`terminal: false`. Run the command again to wait for queue resolution.
+Failed checks include their names and URLs.
+`ghd wait pr` selects an explicit condition such as `--until merged`.
+`ghd wait run` waits for completion.
 
 Each invocation prints one JSON object and exits with one of these codes.
 

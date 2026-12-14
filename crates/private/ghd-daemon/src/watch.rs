@@ -1,5 +1,6 @@
 //! Daemon-owned wait flights with optional Signal acceleration.
 
+use crate::decisive;
 use crate::upstream::Upstream;
 use crate::watch_fallback::{FRESH_FOR, Fallback, SNAPSHOT_LIMIT};
 use ghd_core::proto::WaitRequest;
@@ -28,12 +29,11 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    pub fn snapshot(&self) -> BTreeMap<String, Value> {
-        BTreeMap::from([
+    pub fn snapshot(&self) -> Snapshot {
+        let mut doc = BTreeMap::from([
             ("repo".into(), Value::String(self.repo.clone())),
             (self.kind.clone(), Value::Unsigned(self.id)),
             ("until".into(), Value::String(self.until.clone())),
-            ("terminal".into(), Value::Bool(false)),
             ("outcome".into(), Value::String("timeout".into())),
             ("state".into(), Value::String("unknown".into())),
             ("checks_state".into(), Value::String("unknown".into())),
@@ -41,11 +41,15 @@ impl Key {
             ("mergeable".into(), Value::Null),
             ("conclusion".into(), Value::Null),
             ("failing_checks".into(), Value::Array(Vec::new())),
-        ])
+        ]);
+        if self.until.is_empty() {
+            decisive::normalize(self, &mut doc, "timeout");
+        }
+        doc
     }
 }
 
-type Snapshot = BTreeMap<String, Value>;
+pub(crate) type Snapshot = BTreeMap<String, Value>;
 
 struct Signal {
     http: Client,
@@ -114,34 +118,28 @@ impl Signal {
     }
 
     async fn poll(&self, key: &Key, url: &str, token: &str) -> Option<Snapshot> {
-        let auth = format!("Bearer {token}");
-        let response = self
-            .http
-            .execute(Request {
-                headers: &[("Authorization", &auth)],
-                ..Request::get(url)
-            })
-            .await
-            .ok()?;
-        if response.status() != 200 {
-            return None;
-        }
-        let bytes = response.into_bytes().await.ok()?;
-        let Value::Object(mut doc) = json::parse(&bytes).ok()? else {
-            return None;
-        };
-        if matches!(string(doc.get("state")), None | Some("unknown")) {
+        let (status, mut doc) = self.fetch(url, token).await?;
+        if key.until.is_empty() && status == 400 {
+            let (status, legacy) = self
+                .fetch(&format!("{url}&until=checks_done"), token)
+                .await?;
+            if status != 200 {
+                return None;
+            }
+            doc = legacy;
+        } else if status != 200 {
             return None;
         }
         let outcome = string(doc.get("outcome"))?;
-        if outcome == "timeout" && key.until.is_empty() {
-            return Some(doc);
-        }
         if key.until.is_empty() {
-            if !matches!(
-                outcome,
-                "merged" | "checks_passed" | "queued" | "check_failed" | "dequeued" | "closed"
-            ) {
+            if decisive::status(Some(outcome)).is_some()
+                && (outcome != "timeout" || doc.contains_key("terminal"))
+            {
+                let known = outcome.to_owned();
+                decisive::normalize(key, &mut doc, &known);
+            } else if matches!(outcome, "matched" | "failure" | "timeout") {
+                decisive::from_snapshot(key, &mut doc);
+            } else {
                 return None;
             }
         } else {
@@ -153,7 +151,42 @@ impl Signal {
                 return None;
             }
         }
+        if string(doc.get("outcome")) == Some("timeout") {
+            let state = string(doc.get("state"))?;
+            let known = if key.kind == "pr" {
+                matches!(state, "open" | "closed" | "merged")
+            } else {
+                matches!(
+                    state,
+                    "queued" | "in_progress" | "completed" | "requested" | "waiting" | "pending"
+                )
+            };
+            if !known {
+                return None;
+            }
+        }
         Some(doc)
+    }
+
+    async fn fetch(&self, url: &str, token: &str) -> Option<(u16, Snapshot)> {
+        let auth = format!("Bearer {token}");
+        let response = self
+            .http
+            .execute(Request {
+                headers: &[("Authorization", &auth)],
+                ..Request::get(url)
+            })
+            .await
+            .ok()?;
+        let status = response.status();
+        if status != 200 {
+            return Some((status, Snapshot::new()));
+        }
+        let bytes = response.into_bytes().await.ok()?;
+        let Value::Object(doc) = json::parse(&bytes).ok()? else {
+            return None;
+        };
+        Some((status, doc))
     }
 }
 
@@ -266,16 +299,16 @@ impl Watches {
             .or(self.config_url.as_deref())
             .and_then(signal_origin);
         let doc = self.wait(key, req.timeout, origin).await;
-        let status = match string(doc.get("outcome")) {
-            Some("matched" | "merged" | "checks_passed") => 200,
-            Some("queued") => 202,
-            Some("failure" | "check_failed" | "dequeued" | "closed") => 409,
+        let outcome = string(doc.get("outcome"));
+        let status = match outcome {
+            Some("matched") => 200,
+            Some("failure") => 409,
             Some("target_unavailable") => match doc.get("github_status") {
                 Some(Value::Unsigned(403)) => 403,
                 _ => 404,
             },
             Some("no_auth") => 412,
-            _ => 408,
+            _ => decisive::status(outcome).unwrap_or(408),
         };
         match json::encode(&Value::Object(doc.as_ref().clone()), Layout::Compact) {
             Ok(body) => Response::new(status, body).unwrap_or_default(),
@@ -367,7 +400,9 @@ impl Watches {
             return latest;
         }
         let sampled_at = Instant::now();
-        if let Some(origin) = origin.filter(|_| authorized) {
+        if let Some(origin) = origin.filter(|_| authorized)
+            && !self.fallback.reported_queue(key).await
+        {
             let mut rest = Box::pin(self.poll_rest(key, deadline, latest.clone(), self.poll_start));
             let mut signal = Box::pin(self.signal.wait(key, origin, deadline));
             match kernal_api::biased_race!((rest.as_mut()), (signal.as_mut())).await {

@@ -1,5 +1,6 @@
 //! Authorized, conditional GitHub snapshots for waits.
 
+use crate::decisive;
 use crate::upstream::Upstream;
 use crate::watch::{Key, string};
 use kernal_api::async_engine::{self, Mutex};
@@ -54,6 +55,7 @@ type Slot = Arc<Mutex<Entry>>;
 pub(crate) struct Fallback {
     upstream: Arc<Upstream>,
     cache: Mutex<HashMap<String, (Instant, Slot)>>,
+    reported_queues: Mutex<HashMap<(String, u64), (u64, Instant)>>,
     degraded: AtomicU64,
     reads: async_engine::Semaphore,
 }
@@ -63,6 +65,7 @@ impl Fallback {
         Self {
             upstream,
             cache: Mutex::default(),
+            reported_queues: Mutex::default(),
             degraded: AtomicU64::new(0),
             reads: async_engine::Semaphore::new(4),
         }
@@ -191,11 +194,11 @@ impl Fallback {
             (state.to_owned(), outcome)
         };
         doc.insert("state".into(), Value::String(state));
-        doc.insert("outcome".into(), Value::String(outcome.into()));
-        doc.insert(
-            "terminal".into(),
-            Value::Bool(!matches!(outcome, "timeout" | "queued")),
-        );
+        if key.until.is_empty() {
+            decisive::normalize(key, &mut doc, outcome);
+        } else {
+            doc.insert("outcome".into(), Value::String(outcome.into()));
+        }
         Ok(doc)
     }
 
@@ -214,7 +217,7 @@ impl Fallback {
         .await;
         let timeline = timeline?;
         let queue = queue_outcome(&timeline);
-        if queue == Some("dequeued") {
+        if matches!(queue, Some(QueueEvent::Removed)) {
             doc.insert(
                 "reason".into(),
                 Value::String("removed_from_merge_queue".into()),
@@ -224,10 +227,40 @@ impl Fallback {
         let checks = checks?;
         Ok(match checks {
             "failure" => "check_failed",
-            _ if queue.is_some() => "queued",
-            "matched" => "checks_passed",
-            _ => "timeout",
+            _ => match queue {
+                Some(QueueEvent::Added(id)) if self.report_queue(key, id).await => "queued",
+                Some(_) => "timeout",
+                None if checks == "matched" => "checks_passed",
+                None => "timeout",
+            },
         })
+    }
+
+    async fn report_queue(&self, key: &Key, id: Option<u64>) -> bool {
+        let Some(id) = id else {
+            return true;
+        };
+        let mut reported = self.reported_queues.lock().await;
+        if reported.len() >= 1024 {
+            reported.retain(|_, (_, seen)| seen.elapsed() < CACHE_RETENTION);
+        }
+        let target = (key.repo.clone(), key.id);
+        if reported.len() >= 1024 && !reported.contains_key(&target) {
+            return true;
+        }
+        reported
+            .insert(target, (id, Instant::now()))
+            .is_none_or(|(previous, _)| previous != id)
+    }
+
+    pub async fn reported_queue(&self, key: &Key) -> bool {
+        key.until.is_empty()
+            && self
+                .reported_queues
+                .lock()
+                .await
+                .get(&(key.repo.clone(), key.id))
+                .is_some_and(|(_, seen)| seen.elapsed() < CACHE_RETENTION)
     }
 
     async fn checks(
@@ -264,8 +297,16 @@ impl Fallback {
         let status_pending = statuses
             .iter()
             .any(|s| string(s.get("state")) == Some("pending"));
-        failed.extend(checks.iter().filter_map(failed_check));
-        failed.extend(statuses.iter().filter_map(failed_status));
+        failed.extend(
+            checks
+                .iter()
+                .filter_map(|check| failed_check(check, pr.is_some())),
+        );
+        failed.extend(
+            statuses
+                .iter()
+                .filter_map(|status| failed_status(status, pr.is_some())),
+        );
         let pending = check_pending || status_pending;
         let outcome = if !failed.is_empty() {
             "failure"
@@ -381,18 +422,21 @@ impl Fallback {
     }
 }
 
+enum QueueEvent {
+    Added(Option<u64>),
+    Removed,
+}
+
 // GitHub emits both removal after a merge and removal without merging.
 // The caller checks the PR state before interpreting the timeline.
-fn queue_outcome(events: &[Object]) -> Option<&'static str> {
-    for event in events
-        .iter()
-        .rev()
-        .filter_map(|item| string(item.get("event")))
-    {
-        match event {
-            "added_to_merge_queue" => return Some("queued"),
-            "removed_from_merge_queue" => return Some("dequeued"),
-            "reopened" | "head_ref_force_pushed" | "base_ref_changed" | "committed" => break,
+fn queue_outcome(events: &[Object]) -> Option<QueueEvent> {
+    for event in events.iter().rev() {
+        match string(event.get("event")) {
+            Some("added_to_merge_queue") => {
+                return Some(QueueEvent::Added(number(event.get("id"))));
+            }
+            Some("removed_from_merge_queue") => return Some(QueueEvent::Removed),
+            Some("reopened" | "head_ref_force_pushed" | "base_ref_changed" | "committed") => break,
             _ => {}
         }
     }
@@ -461,24 +505,39 @@ fn copy(doc: &mut Object, name: &str, value: Option<&Value>) {
     }
 }
 
-fn failed_check(check: &Object) -> Option<Value> {
+fn failed_check(check: &Object, decisive: bool) -> Option<Value> {
     let failed = string(check.get("status")) == Some("completed")
         && !matches!(
             string(check.get("conclusion"))?,
             "success" | "neutral" | "skipped"
         );
-    failed.then(|| check_failure(check.get("name"), check.get("id")))
+    failed.then(|| {
+        check_failure(
+            check.get("name"),
+            check.get("id"),
+            decisive
+                .then(|| check.get("details_url").or_else(|| check.get("html_url")))
+                .flatten(),
+        )
+    })
 }
 
-fn failed_status(status: &Object) -> Option<Value> {
-    matches!(string(status.get("state")), Some("error" | "failure"))
-        .then(|| check_failure(status.get("context"), None))
+fn failed_status(status: &Object, decisive: bool) -> Option<Value> {
+    matches!(string(status.get("state")), Some("error" | "failure")).then(|| {
+        check_failure(
+            status.get("context"),
+            None,
+            status.get("target_url").filter(|_| decisive),
+        )
+    })
 }
 
-fn check_failure(name: Option<&Value>, check: Option<&Value>) -> Value {
-    Value::Object(Object::from([
+fn check_failure(name: Option<&Value>, check: Option<&Value>, url: Option<&Value>) -> Value {
+    let mut failure = Object::from([
         ("name".into(), name.cloned().unwrap_or(Value::Null)),
         ("job_id".into(), Value::Null),
         ("check_id".into(), check.cloned().unwrap_or(Value::Null)),
-    ]))
+    ]);
+    copy(&mut failure, "url", url);
+    Value::Object(failure)
 }

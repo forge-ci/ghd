@@ -330,3 +330,67 @@ fn a_missing_required_check_cannot_make_the_rest_snapshot_green() {
         }
     });
 }
+
+#[test]
+fn old_signal_and_decisive_signal_keep_the_existing_json_contract() {
+    run_test(async {
+        let (url, _server) = serve(|request: Request| {
+            let reply = if request.path() == "/v1/wait/healthz" {
+                error(200, b"{}")
+            } else if request.target().contains("pr=7") {
+                assert!(!request.target().contains("until="));
+                error(200, br#"{"outcome":"queued","terminal":false,"queue_position":2}"#)
+            } else if request.target().contains("until=checks_done") {
+                error(200, br#"{"outcome":"timeout","state":"open","checks_state":"pending","failing_checks":[{"name":"lint"}]}"#)
+            } else {
+                error(400, br#"{"error":"invalid_wait"}"#)
+            };
+            std::future::ready(reply)
+        }).await;
+        let path = token_file("compatibility");
+        let signal = Signal::new(Some(path.clone())).expect("signal");
+        let mut target = key();
+        target.until.clear();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let queued = signal
+            .wait(&target, &url, deadline)
+            .await
+            .expect("queue result");
+        assert_eq!(queued.get("terminal"), Some(&Value::Bool(false)));
+        assert_eq!(queued.get("queue_position"), Some(&Value::Signed(2)));
+        target.id = 8;
+        let failed = signal
+            .wait(&target, &url, deadline)
+            .await
+            .expect("legacy result");
+        assert_eq!(string(failed.get("outcome")), Some("check_failed"));
+        assert!(!failed.contains_key("until"));
+        let raw = json::encode(&Value::Object(failed), Layout::Compact).expect("encode");
+        assert!(
+            String::from_utf8_lossy(&raw).contains("https://github.com/owner/repo/pull/8/checks")
+        );
+        std::fs::remove_file(path).expect("remove fake credential");
+    });
+}
+
+#[test]
+fn rest_reports_the_same_queue_admission_only_once() {
+    run_test(async {
+        let (url, _server) = serve(|request| {
+            let response = if request.path().ends_with("/timeline") {
+                error(200, br#"[{"id":42,"event":"added_to_merge_queue"}]"#)
+            } else {
+                error(200, OPEN)
+            };
+            std::future::ready(response)
+        })
+        .await;
+        let watches = Arc::new(watches(url, None));
+        let mut target = key();
+        target.until.clear();
+        let first = watches.wait(target.clone(), 0, None).await;
+        let second = watches.wait(target, 0, None).await;
+        assert_eq!(string(first.get("outcome")), Some("queued"));
+        assert_eq!(string(second.get("outcome")), Some("timeout"));
+    });
+}

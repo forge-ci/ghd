@@ -20,14 +20,36 @@ pub fn valid(request: &WaitRequest) -> bool {
         )
 }
 
-pub(crate) fn run(kind: &str, args: &[&str]) -> io::Result<ExitCode> {
-    let mut request = parse(kind, args).ok_or_else(|| {
+pub(crate) fn run(args: &[&str]) -> io::Result<ExitCode> {
+    let request = parse(args).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected ghd pr-wait OWNER/REPO#NUMBER [--until merged|checks_done|closed] \
+            "expected ghd wait pr OWNER/REPO#NUMBER --until merged|checks_done|closed \
              or ghd wait run OWNER/REPO#RUN_ID --until completed (optional --timeout 0..1800)",
         )
     })?;
+    submit(request)
+}
+
+pub(crate) fn run_pr(args: &[&str]) -> io::Result<ExitCode> {
+    let request = parse_pr(args).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected ghd pr-wait OWNER/REPO#NUMBER [--timeout 0..1800]",
+        )
+    })?;
+    submit(request)
+}
+
+fn parse_pr(args: &[&str]) -> Option<WaitRequest> {
+    match args {
+        [target] => request("pr", target, "", MAX_TIMEOUT),
+        [target, "--timeout", timeout] => request("pr", target, "", timeout.parse().ok()?),
+        _ => None,
+    }
+}
+
+fn submit(mut request: WaitRequest) -> io::Result<ExitCode> {
     request.signal_url = std::env::var("GHD_SIGNAL_URL").ok();
     let (status, mut json) = client::call_with_timeout(
         "POST",
@@ -58,22 +80,26 @@ fn exit_code(status: u16) -> u8 {
     }
 }
 
-fn parse(kind: &str, args: &[&str]) -> Option<WaitRequest> {
-    let [target, options @ ..] = args else {
+fn parse(args: &[&str]) -> Option<WaitRequest> {
+    let [kind, target, options @ ..] = args else {
         return None;
     };
-    let (repo, id) = target.rsplit_once('#')?;
-    let (owner, repo) = repo.split_once('/')?;
-    let default = if kind == "run" { "completed" } else { "" };
     let (until, timeout) = match options {
-        [] => (default, MAX_TIMEOUT),
-        ["--timeout", timeout] => (default, timeout.parse().ok()?),
         ["--until", until] => (*until, MAX_TIMEOUT),
         ["--until", until, "--timeout", timeout] | ["--timeout", timeout, "--until", until] => {
             (*until, timeout.parse().ok()?)
         }
         _ => return None,
     };
+    if until.is_empty() {
+        return None;
+    }
+    request(kind, target, until, timeout)
+}
+
+fn request(kind: &str, target: &str, until: &str, timeout: u64) -> Option<WaitRequest> {
+    let (repo, id) = target.rsplit_once('#')?;
+    let (owner, repo) = repo.split_once('/')?;
     let request = WaitRequest {
         owner: owner.to_ascii_lowercase(),
         repo: repo.to_ascii_lowercase(),
@@ -92,11 +118,26 @@ mod tests {
 
     #[test]
     fn accepts_only_conditions_for_the_target_kind() {
-        let request = parse("pr", &["Owner/Repo#3", "--until", "checks_done"]).expect("valid");
+        let request = parse(&["pr", "Owner/Repo#3", "--until", "checks_done"]).expect("valid");
         assert_eq!(request.owner, "owner");
         assert_eq!(request.timeout, 1800);
-        assert!(parse("run", &["owner/repo#3", "--until", "merged"]).is_none());
-        assert!(parse("run", &["owner/repo#0", "--until", "completed"]).is_none());
+        assert!(parse(&["run", "owner/repo#3", "--until", "merged"]).is_none());
+        assert!(parse(&["run", "owner/repo#0", "--until", "completed"]).is_none());
+    }
+
+    #[test]
+    fn decisive_pr_wait_needs_only_a_target() {
+        let request = parse_pr(&["Owner/Repo#3"]).expect("valid");
+        assert!(request.until.is_empty());
+        assert_eq!(request.timeout, MAX_TIMEOUT);
+        assert_eq!(
+            parse_pr(&["o/r#3", "--timeout", "5"])
+                .expect("valid")
+                .timeout,
+            5
+        );
+        assert!(parse_pr(&["o/r#3", "--until", "merged"]).is_none());
+        assert!(parse(&["pr", "o/r#3", "--until", ""]).is_none());
     }
 
     #[test]
