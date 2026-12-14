@@ -79,6 +79,7 @@ pub struct WaitRequest {
     pub kind: String,
     #[prost(uint64, tag = "4")]
     pub id: u64,
+    /// Empty for a decisive pull request wait.
     #[prost(string, tag = "5")]
     pub until: String,
     #[prost(uint64, tag = "6")]

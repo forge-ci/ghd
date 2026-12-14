@@ -131,8 +131,110 @@ fn unreachable_signal_falls_back_and_short_waits_share_the_rest_cache() {
             let doc = watches.wait(key(), 0).await;
             assert_eq!(string(doc.get("outcome")), Some("matched"));
         }
-        assert_eq!(watches.degraded(), 2);
+        let mut decisive = key();
+        decisive.until.clear();
+        let doc = watches.wait(decisive, 0).await;
+        assert_eq!(string(doc.get("outcome")), Some("merged"));
+        assert_eq!(doc.get("terminal"), Some(&Value::Bool(true)));
+        assert_eq!(watches.degraded(), 3);
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         std::fs::remove_file(token_file).expect("remove mock token");
+    });
+}
+
+#[test]
+fn decisive_signal_wait_omits_until_and_preserves_queue_and_failure_details() {
+    run_test(async {
+        let (url, _server) = serve(|request: Request| {
+            assert_eq!(request.path(), "/v1/wait");
+            assert!(!request.target().contains("until"));
+            let body: &[u8] = if request.target().contains("pr=7") {
+                br#"{"outcome":"queued","terminal":false,"queue_position":2}"#
+            } else {
+                br#"{"outcome":"check_failed","terminal":true,"failing_checks":[{"name":"lint","url":"https://example.test/check"}]}"#
+            };
+            std::future::ready(error(200, body))
+        })
+        .await;
+        let token = std::env::temp_dir().join(format!("ghd-decisive-test-{}", std::process::id()));
+        std::fs::write(&token, "mock-reader\n").expect("mock token");
+        let signal = Signal::new(format!("{url}/v1/wait"), Some(token.clone())).expect("signal");
+        let mut key = key();
+        key.until.clear();
+        let queued = signal.wait(&key, 0).await.expect("queued");
+        assert_eq!(string(queued.get("outcome")), Some("queued"));
+        assert_eq!(queued.get("terminal"), Some(&Value::Bool(false)));
+        assert_eq!(queued.get("queue_position"), Some(&Value::Signed(2)));
+        key.id = 8;
+        let failed = signal.wait(&key, 0).await.expect("failed");
+        assert_eq!(string(failed.get("outcome")), Some("check_failed"));
+        assert_eq!(failed.get("terminal"), Some(&Value::Bool(true)));
+        let Some(Value::Array(checks)) = failed.get("failing_checks") else {
+            panic!("failure details");
+        };
+        assert_eq!(
+            checks,
+            &[Value::Object(BTreeMap::from([
+                ("name".into(), Value::String("lint".into())),
+                (
+                    "url".into(),
+                    Value::String("https://example.test/check".into())
+                ),
+            ]))]
+        );
+        std::fs::remove_file(token).expect("remove mock token");
+    });
+}
+
+#[test]
+fn decisive_wait_falls_back_to_legacy_signal_snapshots() {
+    run_test(async {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let (url, _server) = serve(move |request: Request| {
+            count.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(request.path(), "/v1/wait", "fallback stays on Signal");
+            if !request.target().contains("until=") {
+                return std::future::ready(error(400, br#"{"error":"invalid_wait"}"#));
+            }
+            assert!(request.target().contains("until=checks_done"));
+            let id = request.target().split('&').find_map(|part| part.strip_prefix("pr="));
+            let body: &[u8] = match id {
+                Some("7") => br#"{"outcome":"timeout","state":"merged"}"#,
+                Some("8") => br#"{"outcome":"failure","state":"closed"}"#,
+                Some("9") => br#"{"outcome":"timeout","state":"open","checks_state":"pending","failing_checks":[{"name":"ci"}]}"#,
+                Some("10") => br#"{"outcome":"matched","state":"open","checks_state":"completed","conclusion":"success"}"#,
+                _ => br#"{"outcome":"timeout","state":"open","checks_state":"pending"}"#,
+            };
+            std::future::ready(error(200, body))
+        })
+        .await;
+        let token = std::env::temp_dir().join(format!("ghd-legacy-test-{}", std::process::id()));
+        std::fs::write(&token, "mock-reader\n").expect("mock token");
+        let signal = Signal::new(format!("{url}/v1/wait"), Some(token.clone())).expect("signal");
+        let mut key = key();
+        key.until.clear();
+        for (id, outcome, terminal) in [
+            (7, "merged", true),
+            (8, "closed", true),
+            (9, "check_failed", true),
+            (10, "checks_passed", true),
+            (11, "timeout", false),
+        ] {
+            key.id = id;
+            let doc = signal.wait(&key, 0).await.expect("legacy response");
+            assert_eq!(string(doc.get("outcome")), Some(outcome));
+            assert_eq!(doc.get("terminal"), Some(&Value::Bool(terminal)));
+            assert!(!doc.contains_key("until"));
+            if id == 9 {
+                let raw = json::encode(&Value::Object(doc), Layout::Compact).expect("encode");
+                assert!(
+                    String::from_utf8_lossy(&raw)
+                        .contains("https://github.com/owner/repo/pull/9/checks")
+                );
+            }
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 10);
+        std::fs::remove_file(token).expect("remove mock token");
     });
 }

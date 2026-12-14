@@ -74,7 +74,9 @@ fn help_lists_the_subcommands() {
     let output = run(&["--help"]);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for sub in ["pr view", "wait pr", "wait run", "stats", "daemon"] {
+    for sub in [
+        "pr view", "pr-wait", "wait pr", "wait run", "stats", "daemon",
+    ] {
         assert!(stdout.contains(sub), "--help is missing {sub:?}: {stdout}");
     }
 }
@@ -103,17 +105,42 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
     for dir in &dirs {
         std::fs::create_dir_all(dir).expect("test state directory");
     }
-    for (status, exit, outcome) in [
-        (200, 0, "matched"),
-        (408, 4, "timeout"),
-        (409, 10, "failure"),
+    for (status, exit, outcome, terminal) in [
+        (200, 0, "matched", None),
+        (408, 4, "timeout", None),
+        (409, 10, "failure", None),
+        (200, 0, "merged", Some(true)),
+        (200, 0, "checks_passed", Some(true)),
+        (202, 3, "queued", Some(false)),
+        (409, 10, "check_failed", Some(true)),
+        (409, 10, "dequeued", Some(true)),
+        (409, 10, "closed", Some(true)),
+        (408, 4, "timeout", Some(false)),
     ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("mock daemon listener");
         let port = listener.local_addr().expect("listener address").port();
         for dir in &dirs {
             std::fs::write(dir.join(&endpoint), format!("{port} mock-ipc")).expect("mock endpoint");
         }
-        let json = format!(r#"{{"outcome":"{outcome}"}}"#);
+        let (args, json) = if let Some(terminal) = terminal {
+            (
+                vec!["pr-wait", "owner/repo#7"],
+                format!(r#"{{"outcome":"{outcome}","terminal":{terminal}}}"#),
+            )
+        } else {
+            (
+                vec![
+                    "wait",
+                    "pr",
+                    "owner/repo#7",
+                    "--until",
+                    "merged",
+                    "--timeout",
+                    "0",
+                ],
+                format!(r#"{{"outcome":"{outcome}"}}"#),
+            )
+        };
         let body = json.clone();
         let daemon = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("CLI connection");
@@ -147,15 +174,7 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
             .env("XDG_STATE_HOME", &root)
             .env("LOCALAPPDATA", &root)
             .env("HOME", &root)
-            .args([
-                "wait",
-                "pr",
-                "owner/repo#7",
-                "--until",
-                "merged",
-                "--timeout",
-                "0",
-            ])
+            .args(args)
             .output()
             .expect("run wait");
         assert_eq!(output.status.code(), Some(exit));

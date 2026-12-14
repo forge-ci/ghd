@@ -83,7 +83,9 @@ Load-bearing pieces:
 - owns the HTTP server, GitHub read cache, and watch subscriptions
 - shares one Signal `/v1/wait` long poll per active target and condition.
   Signal's separate ledger event feed covers workflow events. PR and check
-  waits use the callback cache behind `/v1/wait`
+  waits use the callback cache behind `/v1/wait`. The default PR wait omits
+  `until`. On older Signal deployments the daemon evaluates explicit
+  `checks_done` snapshots while continuing to use Signal
 - uses the existing conditional REST transport for degraded waits, caching
   snapshots and reserving the last 300 core requests for other uses
 
