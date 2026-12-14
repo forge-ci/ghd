@@ -74,7 +74,9 @@ fn help_lists_the_subcommands() {
     let output = run(&["--help"]);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for sub in ["pr view", "wait pr", "wait run", "stats", "daemon"] {
+    for sub in [
+        "pr view", "pr-wait", "wait pr", "wait run", "stats", "daemon",
+    ] {
         assert!(stdout.contains(sub), "--help is missing {sub:?}: {stdout}");
     }
 }
@@ -104,9 +106,13 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
         std::fs::create_dir_all(dir).expect("test state directory");
     }
     for (status, exit, outcome) in [
-        (200, 0, "matched"),
+        (200, 0, "merged"),
+        (202, 3, "queued"),
         (408, 4, "timeout"),
         (409, 10, "failure"),
+        (403, 11, "target_unavailable"),
+        (404, 11, "target_unavailable"),
+        (412, 12, "no_auth"),
     ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("mock daemon listener");
         let port = listener.local_addr().expect("listener address").port();
@@ -147,15 +153,7 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
             .env("XDG_STATE_HOME", &root)
             .env("LOCALAPPDATA", &root)
             .env("HOME", &root)
-            .args([
-                "wait",
-                "pr",
-                "owner/repo#7",
-                "--until",
-                "merged",
-                "--timeout",
-                "0",
-            ])
+            .args(["pr-wait", "owner/repo#7", "--timeout", "0"])
             .output()
             .expect("run wait");
         assert_eq!(output.status.code(), Some(exit));
@@ -163,4 +161,27 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
         daemon.join().expect("served the wait");
     }
     std::fs::remove_dir_all(root).expect("remove mock state");
+}
+
+#[test]
+fn a_cold_wait_without_github_credentials_exits_with_a_json_reason() {
+    let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("test binary");
+    let root = std::env::temp_dir().join(format!("ghd-cli-no-auth-{}", std::process::id()));
+    std::fs::create_dir(&root).expect("isolated state");
+    let output = Command::new(bin)
+        .env("XDG_STATE_HOME", &root)
+        .env("LOCALAPPDATA", &root)
+        .env("HOME", &root)
+        .env("PATH", &root)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .args(["pr-wait", "owner/repo#7", "--timeout", "30"])
+        .output()
+        .expect("run wait");
+    assert_eq!(output.status.code(), Some(12));
+    assert_eq!(
+        output.stdout,
+        b"{\"outcome\":\"no_auth\",\"reason\":\"github_auth_required\",\"terminal\":true}\n"
+    );
+    std::fs::remove_dir_all(root).expect("remove isolated state");
 }

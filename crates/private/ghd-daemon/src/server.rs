@@ -68,7 +68,7 @@ struct State {
 }
 
 pub fn run() -> io::Result<()> {
-    let gh_token = github_token()?;
+    let gh_token = ghd_core::client::github_token()?;
     let runtime = RuntimeBuilder::multi_thread().enable_all().build()?;
     runtime.run(async move {
         let server = Server::bind(
@@ -113,26 +113,6 @@ async fn new_token() -> io::Result<String> {
         .await
         .map_err(|e| io::Error::other(e.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn github_token() -> io::Result<String> {
-    for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = std::env::var(var)
-            && !token.is_empty()
-        {
-            return Ok(token);
-        }
-    }
-    let output = std::process::Command::new("gh")
-        .args(["auth", "token"])
-        .output()?;
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !output.status.success() || token.is_empty() {
-        return Err(io::Error::other(
-            "no GitHub token: set GH_TOKEN or run `gh auth login`",
-        ));
-    }
-    Ok(token)
 }
 
 async fn route(state: &State, request: Request) -> Response {

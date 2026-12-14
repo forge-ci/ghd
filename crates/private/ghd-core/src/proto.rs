@@ -83,4 +83,6 @@ pub struct WaitRequest {
     pub until: String,
     #[prost(uint64, tag = "6")]
     pub timeout: u64,
+    #[prost(string, optional, tag = "7")]
+    pub signal_url: Option<String>,
 }

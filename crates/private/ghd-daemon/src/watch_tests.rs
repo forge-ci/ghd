@@ -46,93 +46,287 @@ fn key() -> Key {
     }
 }
 
+const OPEN: &[u8] = br#"{"state":"open","merged":false}"#;
+const MERGED: &[u8] = br#"{"state":"closed","merged":true,"head":{"sha":"123"}}"#;
+
+fn watches(api: String, token_file: Option<PathBuf>) -> Watches {
+    let mut upstream = Upstream::new("mock".into(), Duration::ZERO).expect("mock upstream");
+    upstream.api = api;
+    Watches::with_signal(
+        Signal::new(token_file).expect("signal client"),
+        Fallback::new(Arc::new(upstream)),
+    )
+}
+
+fn token_file(label: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("ghd-watch-{label}-{}", std::process::id()));
+    std::fs::write(&path, "mock-reader\n").expect("mock reader");
+    path
+}
+
 #[test]
-fn signal_outcomes_and_coalescing() {
+fn rest_only_coalesces_identical_waits_and_returns_a_decisive_snapshot() {
     run_test(async {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let call_counter = Arc::clone(&calls);
-        let token_file =
-            std::env::temp_dir().join(format!("ghd-watch-test-{}", std::process::id()));
-        std::fs::write(&token_file, "mock-reader\n").expect("mock token file");
-        let (url, _server) =
-            serve(move |request: Request| {
-                assert_eq!(request.path(), "/v1/wait");
-                assert_eq!(
-                    request.header("authorization"),
-                    Some(&b"Bearer mock-reader"[..])
-                );
-                let index = call_counter.fetch_add(1, Ordering::Relaxed);
-                async move {
-                    // Give both local callers time to subscribe to the same flight.
-                    async_engine::sleep(Duration::from_millis(30)).await;
-                    let body: &[u8] = match index {
-                0 => br#"{"outcome":"matched","state":"merged","failing_checks":[]}"#,
-                1 => br#"{"outcome":"timeout","state":"open","failing_checks":[]}"#,
-                2 => br#"{"outcome":"timeout","state":"open","failing_checks":[{"name":"ci"}]}"#,
-                _ => br#"{"outcome":"matched","state":"closed","failing_checks":[]}"#,
-            };
-                    error(200, body)
-                }
-            })
-            .await;
-        let upstream = Upstream::new("mock".into(), Duration::ZERO).expect("mock upstream");
-        let signal =
-            Signal::new(format!("{url}/v1/wait"), Some(token_file.clone())).expect("signal");
-        let watches = Arc::new(Watches::with_signal(
-            signal,
-            Fallback::new(Arc::new(upstream)),
-        ));
-        let (a, b) = join(watches.wait(key(), 30), watches.wait(key(), 31)).await;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&reads);
+        let (url, _server) = serve(move |request: Request| {
+            assert_eq!(request.path(), "/repos/owner/repo/pulls/7");
+            assert_eq!(request.header("authorization"), Some(&b"Bearer mock"[..]));
+            count.fetch_add(1, Ordering::Relaxed);
+            async {
+                async_engine::sleep(Duration::from_millis(30)).await;
+                error(200, MERGED)
+            }
+        })
+        .await;
+        let watches = Arc::new(watches(url, None));
+        let mut target = key();
+        target.until.clear();
+        let (a, b) = join(
+            watches.wait(target.clone(), 10, None),
+            watches.wait(target, 1, None),
+        )
+        .await;
         assert!(Arc::ptr_eq(&a, &b));
-        assert_eq!(string(a.get("outcome")), Some("matched"));
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        for expected in ["timeout", "failure", "failure"] {
-            let doc = watches.wait(key(), 0).await;
-            assert_eq!(string(doc.get("outcome")), Some(expected));
-        }
+        assert_eq!(string(a.get("outcome")), Some("merged"));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
         assert_eq!(watches.degraded(), 0);
-        std::fs::remove_file(token_file).expect("remove mock token");
     });
 }
 
 #[test]
-fn unreachable_signal_falls_back_and_short_waits_share_the_rest_cache() {
+fn github_access_errors_return_immediately_before_signal() {
+    run_test(async {
+        for (status, outcome, reason) in [
+            (401, "no_auth", "github_auth_required"),
+            (403, "target_unavailable", "github_forbidden"),
+            (404, "target_unavailable", "github_not_found"),
+        ] {
+            let (url, _server) = serve(move |req| {
+                assert_eq!(req.path(), "/repos/owner/repo/pulls/7");
+                std::future::ready(error(status, b"{}"))
+            })
+            .await;
+            let watches = Arc::new(watches(url.clone(), None));
+            let start = Instant::now();
+            let doc = watches.wait(key(), 30, Some(url)).await;
+            assert_eq!(string(doc.get("outcome")), Some(outcome));
+            assert_eq!(string(doc.get("reason")), Some(reason));
+            assert!(start.elapsed() < Duration::from_secs(5));
+            assert_eq!(watches.degraded(), 0);
+        }
+    });
+}
+
+#[test]
+fn rest_reuses_the_etag_after_304_and_observes_a_changed_pr() {
     run_test(async {
         let reads = Arc::new(AtomicUsize::new(0));
-        let read_counter = Arc::clone(&reads);
-        let (url, _server) = serve(move |request: Request| {
-            if request.path() == "/v1/wait" {
-                return std::future::ready(error(503, br#"{"error":"unavailable"}"#));
-            }
-            assert_eq!(request.path(), "/repos/owner/repo/pulls/7");
-            read_counter.fetch_add(1, Ordering::Relaxed);
-            std::future::ready(
-                error(
-                    200,
-                    br#"{"state":"closed","merged":true,"head":{"sha":"123"}}"#,
-                )
-                .with_header("etag", "\"pr-7\"")
-                .expect("mock ETag"),
-            )
+        let count = Arc::clone(&reads);
+        let (url, _server) = serve(move |request| {
+            let n = count.fetch_add(1, Ordering::Relaxed);
+            let response = if n == 0 {
+                assert!(request.header("if-none-match").is_none());
+                error(200, OPEN)
+                    .with_header("etag", "\"pr-7\"")
+                    .expect("etag")
+            } else {
+                assert_eq!(request.header("if-none-match"), Some(&b"\"pr-7\""[..]));
+                if n == 1 {
+                    error(304, b"")
+                } else {
+                    error(200, MERGED)
+                }
+            };
+            std::future::ready(response)
         })
         .await;
-        let mut upstream = Upstream::new("mock".into(), Duration::ZERO).expect("mock upstream");
-        upstream.api.clone_from(&url);
-        let token_file =
-            std::env::temp_dir().join(format!("ghd-watch-fallback-{}", std::process::id()));
-        std::fs::write(&token_file, "mock-reader\n").expect("mock token");
-        let signal =
-            Signal::new(format!("{url}/v1/wait"), Some(token_file.clone())).expect("signal");
-        let watches = Arc::new(Watches::with_signal(
-            signal,
-            Fallback::new(Arc::new(upstream)),
-        ));
-        for _ in 0..2 {
-            let doc = watches.wait(key(), 0).await;
-            assert_eq!(string(doc.get("outcome")), Some("matched"));
+        let mut watches = watches(url, None);
+        watches.poll_start = Duration::from_millis(2100);
+        let watches = Arc::new(watches);
+        let doc = watches.wait(key(), 10, None).await;
+        assert_eq!(string(doc.get("outcome")), Some("matched"));
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+        assert_eq!(watches.fallback.revalidations(), 1);
+    });
+}
+
+#[test]
+fn signal_returns_an_event_after_the_github_snapshot() {
+    run_test(async {
+        let initial = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&initial);
+        let signal_requests = Arc::new(AtomicUsize::new(0));
+        let signal_count = Arc::clone(&signal_requests);
+        let (url, _server) = serve(move |req| {
+            std::future::ready(match req.path() {
+                "/repos/owner/repo/pulls/7" => {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    error(200, OPEN)
+                }
+                "/v1/wait/healthz" => {
+                    assert_eq!(count.load(Ordering::Relaxed), 1);
+                    error(200, b"{}")
+                }
+                "/v1/wait" => {
+                    assert_eq!(
+                        req.header("authorization"),
+                        Some(&b"Bearer mock-reader"[..])
+                    );
+                    if signal_count.fetch_add(1, Ordering::Relaxed) == 0 {
+                        error(200, br#"{"state":"open","outcome":"timeout"}"#)
+                    } else {
+                        error(200, br#"{"state":"merged","outcome":"matched"}"#)
+                    }
+                }
+                _ => error(404, b"{}"),
+            })
+        })
+        .await;
+        let path = token_file("event");
+        let watches = Arc::new(watches(url.clone(), Some(path.clone())));
+        let doc = watches.wait(key(), 15, Some(url)).await;
+        assert_eq!(string(doc.get("outcome")), Some("matched"));
+        assert_eq!(watches.degraded(), 0);
+        assert_eq!(signal_requests.load(Ordering::Relaxed), 2);
+        std::fs::remove_file(path).expect("remove fake credential");
+    });
+}
+
+#[test]
+fn unreachable_silent_and_unknown_signal_fall_back() {
+    run_test(async {
+        for (label, limit) in [
+            ("unreachable", 5),
+            ("readiness", 5),
+            ("silent", 9),
+            ("unknown", 5),
+        ] {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&reads);
+            let (url, _server) = serve(move |req| {
+                let count = Arc::clone(&count);
+                async move {
+                    match req.path() {
+                        "/v1/wait/healthz" if label == "readiness" => {
+                            async_engine::sleep(Duration::from_secs(12)).await;
+                            error(200, b"{}")
+                        }
+                        "/v1/wait/healthz" => error(200, b"{}"),
+                        "/v1/wait" if label == "silent" => {
+                            async_engine::sleep(Duration::from_secs(12)).await;
+                            error(200, b"{}")
+                        }
+                        "/v1/wait" => error(200, br#"{"state":"unknown","outcome":"timeout"}"#),
+                        _ => error(
+                            200,
+                            if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                                OPEN
+                            } else {
+                                MERGED
+                            },
+                        ),
+                    }
+                }
+            })
+            .await;
+            let dead_address = std::net::TcpListener::bind("127.0.0.1:0").expect("dead address");
+            let dead_url = format!("http://{}", dead_address.local_addr().expect("address"));
+            drop(dead_address);
+            let origin = if label == "unreachable" {
+                dead_url
+            } else {
+                url.clone()
+            };
+            let path = token_file(label);
+            let watches = Arc::new(watches(url, Some(path.clone())));
+            let started = Instant::now();
+            let doc = watches.wait(key(), 25, Some(origin)).await;
+            assert_eq!(string(doc.get("outcome")), Some("matched"), "{label}");
+            assert_eq!(watches.degraded(), 1);
+            assert_eq!(reads.load(Ordering::Relaxed), 2);
+            assert!(started.elapsed() < Duration::from_secs(limit), "{label}");
+            std::fs::remove_file(path).expect("remove fake credential");
         }
-        assert_eq!(watches.degraded(), 2);
-        assert_eq!(reads.load(Ordering::Relaxed), 1);
-        std::fs::remove_file(token_file).expect("remove mock token");
+    });
+}
+
+#[test]
+fn the_deadline_includes_a_slow_initial_snapshot_and_shared_waits() {
+    run_test(async {
+        let (url, _server) = serve(|_| async {
+            async_engine::sleep(Duration::from_secs(6)).await;
+            error(200, MERGED)
+        })
+        .await;
+        let watches = Arc::new(watches(url, None));
+        let started = Instant::now();
+        let (a, b) = join(watches.wait(key(), 2, None), watches.wait(key(), 1, None)).await;
+        assert_eq!(string(a.get("outcome")), Some("timeout"));
+        assert_eq!(string(b.get("outcome")), Some("timeout"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    });
+}
+
+#[test]
+fn rest_reports_decisive_check_and_queue_outcomes() {
+    run_test(async {
+        for (timeline, conclusion, expected) in [
+            ("[]", "success", "checks_passed"),
+            ("[]", "failure", "check_failed"),
+            (r#"[{"event":"added_to_merge_queue"}]"#, "success", "queued"),
+            (
+                r#"[{"event":"removed_from_merge_queue"}]"#,
+                "success",
+                "dequeued",
+            ),
+        ] {
+            let (url, _server) = serve(move |req| {
+                let response = if req.path().ends_with("/timeline") {
+                    error(200, timeline.as_bytes())
+                } else if req.path().ends_with("/check-runs") {
+                    let data = format!(r#"{{"check_runs":[{{"status":"completed","conclusion":"{conclusion}"}}]}}"#);
+                    error(200, data.as_bytes())
+                } else if req.path().ends_with("/status") {
+                    error(200, br#"{"statuses":[]}"#)
+                } else {
+                    error(200, br#"{"state":"open","mergeable_state":"clean","head":{"sha":"1234567890123456789012345678901234567890"}}"#)
+                };
+                std::future::ready(response)
+            }).await;
+            let watches = Arc::new(watches(url, None));
+            let mut target = key();
+            target.until.clear();
+            let doc = watches.wait(target, 5, None).await;
+            assert_eq!(string(doc.get("outcome")), Some(expected));
+        }
+    });
+}
+
+#[test]
+fn a_missing_required_check_cannot_make_the_rest_snapshot_green() {
+    run_test(async {
+        for (required, expected) in [("missing", "timeout"), ("visible", "checks_passed")] {
+            let (url, _server) = serve(move |req| {
+                let response = match req.path() {
+                    "/repos/owner/repo/pulls/7" => error(200, br#"{"state":"open","mergeable_state":"blocked","base":{"ref":"main"},"head":{"sha":"1234567890123456789012345678901234567890"}}"#),
+                    "/repos/owner/repo/issues/7/timeline" => error(200, b"[]"),
+                    "/repos/owner/repo/branches/main" => error(200, b"{}"),
+                    "/repos/owner/repo/rules/branches/main" => {
+                        let rules = format!(r#"[{{"type":"required_status_checks","parameters":{{"required_status_checks":[{{"context":"{required}","integration_id":7}}]}}}}]"#);
+                        error(200, rules.as_bytes())
+                    }
+                    path if path.ends_with("/check-runs") => error(200, br#"{"check_runs":[{"name":"visible","status":"completed","conclusion":"success","app":{"id":7}}]}"#),
+                    path if path.ends_with("/status") => error(200, br#"{"statuses":[]}"#),
+                    _ => error(404, b"{}"),
+                };
+                std::future::ready(response)
+            }).await;
+            let watches = Arc::new(watches(url, None));
+            let mut target = key();
+            target.until.clear();
+            let doc = watches.wait(target, 0, None).await;
+            assert_eq!(string(doc.get("outcome")), Some(expected));
+        }
     });
 }

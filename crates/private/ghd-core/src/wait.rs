@@ -16,18 +16,19 @@ pub fn valid(request: &WaitRequest) -> bool {
         && request.timeout <= MAX_TIMEOUT
         && matches!(
             (request.kind.as_str(), request.until.as_str()),
-            ("pr", "merged" | "checks_done" | "closed") | ("run", "completed")
+            ("pr", "" | "merged" | "checks_done" | "closed") | ("run", "completed")
         )
 }
 
-pub(crate) fn run(args: &[&str]) -> io::Result<ExitCode> {
-    let request = parse(args).ok_or_else(|| {
+pub(crate) fn run(kind: &str, args: &[&str]) -> io::Result<ExitCode> {
+    let mut request = parse(kind, args).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected ghd wait pr OWNER/REPO#NUMBER --until merged|checks_done|closed \
+            "expected ghd pr-wait OWNER/REPO#NUMBER [--until merged|checks_done|closed] \
              or ghd wait run OWNER/REPO#RUN_ID --until completed (optional --timeout 0..1800)",
         )
     })?;
+    request.signal_url = std::env::var("GHD_SIGNAL_URL").ok();
     let (status, mut json) = client::call_with_timeout(
         "POST",
         "/v1/wait",
@@ -48,19 +49,25 @@ pub(crate) fn run(args: &[&str]) -> io::Result<ExitCode> {
 fn exit_code(status: u16) -> u8 {
     match status {
         200 => 0,
+        202 => 3,
         408 => 4,
         409 => 10,
+        404 | 403 => 11,
+        412 => 12,
         _ => 2,
     }
 }
 
-fn parse(args: &[&str]) -> Option<WaitRequest> {
-    let [kind, target, options @ ..] = args else {
+fn parse(kind: &str, args: &[&str]) -> Option<WaitRequest> {
+    let [target, options @ ..] = args else {
         return None;
     };
     let (repo, id) = target.rsplit_once('#')?;
     let (owner, repo) = repo.split_once('/')?;
+    let default = if kind == "run" { "completed" } else { "" };
     let (until, timeout) = match options {
+        [] => (default, MAX_TIMEOUT),
+        ["--timeout", timeout] => (default, timeout.parse().ok()?),
         ["--until", until] => (*until, MAX_TIMEOUT),
         ["--until", until, "--timeout", timeout] | ["--timeout", timeout, "--until", until] => {
             (*until, timeout.parse().ok()?)
@@ -71,9 +78,10 @@ fn parse(args: &[&str]) -> Option<WaitRequest> {
         owner: owner.to_ascii_lowercase(),
         repo: repo.to_ascii_lowercase(),
         id: id.parse().ok()?,
-        kind: (*kind).into(),
+        kind: kind.into(),
         until: until.into(),
         timeout,
+        signal_url: None,
     };
     valid(&request).then_some(request)
 }
@@ -84,15 +92,18 @@ mod tests {
 
     #[test]
     fn accepts_only_conditions_for_the_target_kind() {
-        let request = parse(&["pr", "Owner/Repo#3", "--until", "checks_done"]).expect("valid");
+        let request = parse("pr", &["Owner/Repo#3", "--until", "checks_done"]).expect("valid");
         assert_eq!(request.owner, "owner");
         assert_eq!(request.timeout, 1800);
-        assert!(parse(&["run", "owner/repo#3", "--until", "merged"]).is_none());
-        assert!(parse(&["run", "owner/repo#0", "--until", "completed"]).is_none());
+        assert!(parse("run", &["owner/repo#3", "--until", "merged"]).is_none());
+        assert!(parse("run", &["owner/repo#0", "--until", "completed"]).is_none());
     }
 
     #[test]
     fn signal_outcomes_have_stable_exit_codes() {
-        assert_eq!([200, 408, 409, 503].map(exit_code), [0, 4, 10, 2]);
+        assert_eq!(
+            [200, 202, 408, 409, 404, 403, 412, 503].map(exit_code),
+            [0, 3, 4, 10, 11, 11, 12, 2]
+        );
     }
 }

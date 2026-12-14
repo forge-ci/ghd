@@ -33,7 +33,21 @@ pub(crate) fn call_with_timeout(
         // 401: the port now belongs to another daemon. Start ours; the start
         // path uses only a daemon that passes the protocol handshake.
         Ok(reply) if reply.0 != 401 => Ok(reply),
-        _ => send(&start_daemon()?, method, path, body, timeout),
+        _ => match start_daemon(path == "/v1/wait") {
+            Ok(ep) => send(&ep, method, path, body, timeout),
+            Err(err)
+                if err
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<NoGitHubAuth>()) =>
+            {
+                Ok((
+                    412,
+                    br#"{"outcome":"no_auth","reason":"github_auth_required","terminal":true}"#
+                        .to_vec(),
+                ))
+            }
+            Err(err) => Err(err),
+        },
     }
 }
 
@@ -138,13 +152,16 @@ fn daemon_exe() -> io::Result<PathBuf> {
 /// Launch `ghd daemon` detached and wait, bounded, for it to answer. An
 /// exclusive lock makes concurrent cold clients start exactly one daemon:
 /// the rest wait on the lock, then find it healthy.
-fn start_daemon() -> io::Result<Endpoint> {
+fn start_daemon(wait: bool) -> io::Result<Endpoint> {
     let dir = endpoint::state_dir()?;
     platform::fs::create_private_dir(&dir)?;
     let lock = std::fs::File::create(dir.join(endpoint::versioned("start.lock")))?;
     lock.lock()?;
     if let Some(ep) = healthy() {
         return Ok(ep);
+    }
+    if wait {
+        github_token()?;
     }
     let log_path = dir.join(endpoint::versioned("daemon.log"));
     let log = std::fs::File::create(&log_path)?;
@@ -166,6 +183,36 @@ fn start_daemon() -> io::Result<Endpoint> {
         "ghd daemon did not come up within {START_DEADLINE:?}; see {}",
         log_path.display()
     )))
+}
+
+#[derive(Debug)]
+struct NoGitHubAuth;
+
+impl std::fmt::Display for NoGitHubAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no GitHub token: set GH_TOKEN or run `gh auth login`")
+    }
+}
+
+impl std::error::Error for NoGitHubAuth {}
+
+pub fn github_token() -> io::Result<String> {
+    for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
+        if let Ok(token) = std::env::var(var)
+            && !token.is_empty()
+        {
+            return Ok(token);
+        }
+    }
+    let output = std::process::Command::new("gh")
+        .args(["auth", "token"])
+        .output()
+        .map_err(|_| io::Error::other(NoGitHubAuth))?;
+    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || token.is_empty() {
+        return Err(io::Error::other(NoGitHubAuth));
+    }
+    Ok(token)
 }
 
 #[cfg(test)]

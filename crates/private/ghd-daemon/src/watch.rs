@@ -1,9 +1,9 @@
-//! Daemon-owned flights against Signal's webhook-backed wait endpoint.
+//! Daemon-owned wait flights with optional Signal acceleration.
 
 use crate::upstream::Upstream;
-use crate::watch_fallback::Fallback;
+use crate::watch_fallback::{FRESH_FOR, Fallback, SNAPSHOT_LIMIT};
 use ghd_core::proto::WaitRequest;
-use kernal_api::async_engine::{self, BroadcastSender, Mutex};
+use kernal_api::async_engine::{self, BiasedRace2, BroadcastSender, Mutex};
 use kernal_api::http::{self, Client, Request};
 use kernal_api::http_server::Response;
 use kernal_api::json::{self, Layout, Value};
@@ -14,7 +14,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const SIGNAL_URL: &str = "https://signal.forge-ci.com/v1/wait";
+const READINESS: Duration = Duration::from_secs(3);
+const SIGNAL_CYCLE: Duration = Duration::from_secs(5);
+const POLL_START: Duration = Duration::from_secs(15);
+const POLL_MAX: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Key {
@@ -30,6 +33,7 @@ impl Key {
             ("repo".into(), Value::String(self.repo.clone())),
             (self.kind.clone(), Value::Unsigned(self.id)),
             ("until".into(), Value::String(self.until.clone())),
+            ("terminal".into(), Value::Bool(false)),
             ("outcome".into(), Value::String("timeout".into())),
             ("state".into(), Value::String("unknown".into())),
             ("checks_state".into(), Value::String("unknown".into())),
@@ -45,41 +49,34 @@ type Snapshot = BTreeMap<String, Value>;
 
 struct Signal {
     http: Client,
-    url: String,
     token_file: Option<PathBuf>,
 }
 
 impl Signal {
-    fn new(url: String, token_file: Option<PathBuf>) -> io::Result<Self> {
+    fn new(token_file: Option<PathBuf>) -> io::Result<Self> {
         Ok(Self {
             http: Client::new(http::Limits {
-                connect_timeout: Duration::from_secs(4),
-                total_timeout: Duration::from_secs(1820),
-                read_timeout: Duration::from_secs(1820),
+                connect_timeout: READINESS,
+                total_timeout: SIGNAL_CYCLE,
+                read_timeout: SIGNAL_CYCLE,
+                max_redirects: 0,
                 ..http::Limits::default()
             })?,
-            url,
             token_file,
         })
     }
 
-    async fn wait(&self, key: &Key, timeout: u64) -> Option<Snapshot> {
+    async fn wait(&self, key: &Key, origin: &str, deadline: Instant) -> Option<Snapshot> {
         let raw = std::fs::read_to_string(self.token_file.as_ref()?).ok()?;
         let token = raw.trim();
         if token.is_empty() || token.len() > 256 || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return None;
         }
-        let url = format!(
-            "{}?repo={}&{}={}&until={}&timeout={timeout}",
-            self.url, key.repo, key.kind, key.id, key.until
-        );
-        let auth = format!("Bearer {token}");
+        let readiness = READINESS.min(deadline.saturating_duration_since(Instant::now()));
+        let health = format!("{origin}/v1/wait/healthz");
         let response = async_engine::timeout(
-            Duration::from_secs(timeout + 8),
-            Box::pin(self.http.execute(Request {
-                headers: &[("Authorization", &auth)],
-                ..Request::get(&url)
-            })),
+            readiness,
+            Box::pin(self.http.execute(Request::get(&health))),
         )
         .await
         .ok()?
@@ -87,18 +84,96 @@ impl Signal {
         if response.status() != 200 {
             return None;
         }
-        let bytes = async_engine::timeout(Duration::from_secs(2), response.into_bytes())
+        loop {
+            let cycle_start = Instant::now();
+            let cycle = SIGNAL_CYCLE.min(deadline.saturating_duration_since(cycle_start));
+            let seconds = cycle.as_secs().min(SIGNAL_CYCLE.as_secs() - 1);
+            if seconds == 0 {
+                return None;
+            }
+            let mut url = format!(
+                "{origin}/v1/wait?repo={}&{}={}&timeout={seconds}",
+                key.repo, key.kind, key.id
+            );
+            if !key.until.is_empty() {
+                url.push_str("&until=");
+                url.push_str(&key.until);
+            }
+            let doc = async_engine::timeout(cycle, Box::pin(self.poll(key, &url, token)))
+                .await
+                .ok()
+                .flatten()?;
+            if string(doc.get("outcome")) != Some("timeout") {
+                return Some(doc);
+            }
+            // A known pending state can continue accelerating. Pace a server
+            // that sends its pending response before the long poll completes.
+            let next = cycle_start + Duration::from_secs(seconds);
+            async_engine::sleep(next.saturating_duration_since(Instant::now())).await;
+        }
+    }
+
+    async fn poll(&self, key: &Key, url: &str, token: &str) -> Option<Snapshot> {
+        let auth = format!("Bearer {token}");
+        let response = self
+            .http
+            .execute(Request {
+                headers: &[("Authorization", &auth)],
+                ..Request::get(url)
+            })
             .await
-            .ok()?
             .ok()?;
+        if response.status() != 200 {
+            return None;
+        }
+        let bytes = response.into_bytes().await.ok()?;
         let Value::Object(mut doc) = json::parse(&bytes).ok()? else {
             return None;
         };
-        match string(doc.get("outcome"))? {
-            "matched" | "timeout" | "failure" => prioritize_failure(key, &mut doc),
-            _ => return None,
+        if matches!(string(doc.get("state")), None | Some("unknown")) {
+            return None;
+        }
+        let outcome = string(doc.get("outcome"))?;
+        if outcome == "timeout" && key.until.is_empty() {
+            return Some(doc);
+        }
+        if key.until.is_empty() {
+            if !matches!(
+                outcome,
+                "merged" | "checks_passed" | "queued" | "check_failed" | "dequeued" | "closed"
+            ) {
+                return None;
+            }
+        } else {
+            prioritize_failure(key, &mut doc);
+            if !matches!(
+                string(doc.get("outcome")),
+                Some("matched" | "failure" | "timeout")
+            ) {
+                return None;
+            }
         }
         Some(doc)
+    }
+}
+
+// Only send the reader to an HTTPS origin or a local HTTP test server.
+fn signal_origin(value: &str) -> Option<String> {
+    let origin = value.trim().trim_end_matches('/');
+    let (scheme, authority) = origin.split_once("://")?;
+    let loopback = authority == "127.0.0.1"
+        || authority.starts_with("127.0.0.1:")
+        || authority == "[::1]"
+        || authority.starts_with("[::1]:");
+    if (scheme == "https" || (scheme == "http" && loopback))
+        && !authority.is_empty()
+        && authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+    {
+        Some(origin.into())
+    } else {
+        None
     }
 }
 
@@ -120,30 +195,37 @@ pub(crate) fn string(value: Option<&Value>) -> Option<&str> {
 
 type Sender = BroadcastSender<Arc<Snapshot>>;
 
-struct Flight {
-    sender: Sender,
-    deadline: Instant,
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct FlightKey {
+    target: Key,
+    origin: Option<String>,
+    snapshot_only: bool,
 }
 
 pub(crate) struct Watches {
     signal: Signal,
     fallback: Fallback,
-    flights: Mutex<HashMap<Key, Flight>>,
+    flights: Mutex<HashMap<FlightKey, Sender>>,
+    config_url: Option<String>,
+    poll_start: Duration,
     slots: async_engine::Semaphore,
 }
 
 impl Watches {
     pub fn new(upstream: Arc<Upstream>) -> io::Result<Self> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| kernal_api::platform::host::home_dir().map(|home| home.join(".config")))
+            .map(|path| path.join("ghd"));
         let token_file = std::env::var_os("GHD_SIGNAL_TOKEN_FILE")
             .map(PathBuf::from)
-            .or_else(|| {
-                kernal_api::platform::host::home_dir()
-                    .map(|home| home.join(".config/ghd/signal-reader.token"))
-            });
-        Ok(Self::with_signal(
-            Signal::new(SIGNAL_URL.into(), token_file)?,
-            Fallback::new(upstream),
-        ))
+            .or_else(|| config.as_ref().map(|path| path.join("signal-reader.token")));
+        let config_url =
+            config.and_then(|path| std::fs::read_to_string(path.join("signal-url")).ok());
+        let mut watches = Self::with_signal(Signal::new(token_file)?, Fallback::new(upstream));
+        watches.config_url = config_url;
+        Ok(watches)
     }
 
     fn with_signal(signal: Signal, fallback: Fallback) -> Self {
@@ -151,6 +233,8 @@ impl Watches {
             signal,
             fallback,
             flights: Mutex::new(HashMap::new()),
+            config_url: None,
+            poll_start: POLL_START,
             // Reserve connections for short IPC calls.
             slots: async_engine::Semaphore::new(96),
         }
@@ -176,10 +260,21 @@ impl Watches {
             id: req.id,
             until: req.until,
         };
-        let doc = self.wait(key, req.timeout).await;
+        let origin = req
+            .signal_url
+            .as_deref()
+            .or(self.config_url.as_deref())
+            .and_then(signal_origin);
+        let doc = self.wait(key, req.timeout, origin).await;
         let status = match string(doc.get("outcome")) {
-            Some("matched") => 200,
-            Some("failure") => 409,
+            Some("matched" | "merged" | "checks_passed") => 200,
+            Some("queued") => 202,
+            Some("failure" | "check_failed" | "dequeued" | "closed") => 409,
+            Some("target_unavailable") => match doc.get("github_status") {
+                Some(Value::Unsigned(403)) => 403,
+                _ => 404,
+            },
+            Some("no_auth") => 412,
             _ => 408,
         };
         match json::encode(&Value::Object(doc.as_ref().clone()), Layout::Compact) {
@@ -188,61 +283,143 @@ impl Watches {
         }
     }
 
-    async fn wait(self: &Arc<Self>, key: Key, timeout: u64) -> Arc<Snapshot> {
-        let deadline = Instant::now() + Duration::from_secs(timeout);
-        let mut remaining = timeout;
+    async fn wait(
+        self: &Arc<Self>,
+        key: Key,
+        timeout: u64,
+        origin: Option<String>,
+    ) -> Arc<Snapshot> {
+        let snapshot_only = timeout == 0;
+        let budget = if snapshot_only {
+            SNAPSHOT_LIMIT
+        } else {
+            Duration::from_secs(timeout)
+        };
+        let deadline = Instant::now() + budget;
+        let flight_key = FlightKey {
+            target: key,
+            origin,
+            snapshot_only,
+        };
         loop {
-            let (mut receiver, delivery_grace) = {
+            let (mut receiver, owns_flight) = {
                 let mut flights = self.flights.lock().await;
-                if let Some(active) = flights.get(&key) {
-                    (active.sender.subscribe(), active.deadline <= deadline)
+                if let Some(active) = flights.get(&flight_key) {
+                    (active.subscribe(), false)
                 } else {
                     let Ok((sender, receiver)) = async_engine::broadcast_channel(1) else {
-                        return Arc::new(key.snapshot());
+                        return Arc::new(flight_key.target.snapshot());
                     };
-                    flights.insert(
-                        key.clone(),
-                        Flight {
-                            sender: sender.clone(),
-                            deadline,
-                        },
-                    );
+                    flights.insert(flight_key.clone(), sender.clone());
                     let watches = Arc::clone(self);
-                    let key = key.clone();
-                    async_engine::launch(
-                        async move { watches.resolve(key, remaining, sender).await },
-                    )
+                    let flight_key = flight_key.clone();
+                    async_engine::launch(async move {
+                        let doc = Box::pin(watches.resolve(
+                            &flight_key.target,
+                            deadline,
+                            flight_key.origin.as_deref(),
+                            flight_key.snapshot_only,
+                        ))
+                        .await;
+                        let mut flights = watches.flights.lock().await;
+                        flights.remove(&flight_key);
+                        let _ = sender.send(Arc::new(doc));
+                    })
                     .detach();
                     (receiver, true)
                 }
             };
-            // A shorter caller sharing a longer flight keeps its own deadline.
-            // The caller who starts the flight allows time for Signal's first
-            // snapshot and for the final response to travel back.
-            let mut limit = deadline.saturating_duration_since(Instant::now());
-            if delivery_grace {
-                limit += Duration::from_secs(12);
-            }
-            let Ok(Ok(doc)) = async_engine::timeout(limit, receiver.recv()).await else {
-                return Arc::new(key.snapshot());
+            let doc = if owns_flight {
+                receiver.recv().await.ok()
+            } else {
+                let left = deadline.saturating_duration_since(Instant::now());
+                async_engine::timeout(left, receiver.recv())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             };
-            remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
-            if string(doc.get("outcome")) != Some("timeout") || remaining == 0 {
+            let Some(doc) = doc else {
+                return Arc::new(flight_key.target.snapshot());
+            };
+            if owns_flight
+                || snapshot_only
+                || string(doc.get("outcome")) != Some("timeout")
+                || Instant::now() >= deadline
+            {
                 return doc;
             }
         }
     }
 
-    async fn resolve(&self, key: Key, timeout: u64, done: Sender) {
-        let deadline = Instant::now() + Duration::from_secs(timeout);
-        let doc = match self.signal.wait(&key, timeout).await {
-            Some(doc) => doc,
-            // Keep the HTTP and fallback state machines out of the spawned flight's stack frame.
-            None => Box::pin(self.fallback.wait(&key, deadline)).await,
+    async fn resolve(
+        &self,
+        key: &Key,
+        deadline: Instant,
+        origin: Option<&str>,
+        snapshot_only: bool,
+    ) -> Snapshot {
+        let initial = self.snapshot(key, deadline, true).await;
+        let authorized = initial
+            .as_ref()
+            .is_some_and(|doc| string(doc.get("outcome")) == Some("timeout"));
+        let latest = initial.unwrap_or_else(|| key.snapshot());
+        if snapshot_only || string(latest.get("outcome")) != Some("timeout") {
+            return latest;
+        }
+        let sampled_at = Instant::now();
+        if let Some(origin) = origin.filter(|_| authorized) {
+            let mut rest = Box::pin(self.poll_rest(key, deadline, latest.clone(), self.poll_start));
+            let mut signal = Box::pin(self.signal.wait(key, origin, deadline));
+            match kernal_api::biased_race!((rest.as_mut()), (signal.as_mut())).await {
+                BiasedRace2::First(doc) | BiasedRace2::Second(Some(doc)) => return doc,
+                BiasedRace2::Second(None) => self.fallback.signal_fallback(),
+            }
+            let delay = FRESH_FOR.saturating_sub(sampled_at.elapsed());
+            return self.poll_rest(key, deadline, latest, delay).await;
+        }
+        self.poll_rest(key, deadline, latest, self.poll_start).await
+    }
+
+    async fn snapshot(&self, key: &Key, deadline: Instant, initial: bool) -> Option<Snapshot> {
+        let limit = deadline
+            .saturating_duration_since(Instant::now())
+            .min(SNAPSHOT_LIMIT);
+        match async_engine::timeout(limit, Box::pin(self.fallback.snapshot(key, initial))).await {
+            Ok(Ok(doc)) => Some(doc),
+            Ok(Err(err)) => err.response(key),
+            Err(_) => None,
+        }
+    }
+
+    async fn poll_rest(
+        &self,
+        key: &Key,
+        deadline: Instant,
+        mut latest: Snapshot,
+        first_delay: Duration,
+    ) -> Snapshot {
+        let mut next = Instant::now() + first_delay;
+        let mut interval = if first_delay == self.poll_start {
+            (self.poll_start * 2).min(POLL_MAX)
+        } else {
+            self.poll_start
         };
-        let mut flights = self.flights.lock().await;
-        flights.remove(&key);
-        let _ = done.send(Arc::new(doc));
+        while next < deadline {
+            async_engine::sleep(next.saturating_duration_since(Instant::now())).await;
+            if Instant::now() >= deadline {
+                return latest;
+            }
+            if let Some(doc) = self.snapshot(key, deadline, false).await {
+                latest = doc;
+                if string(latest.get("outcome")) != Some("timeout") {
+                    return latest;
+                }
+            }
+            next = Instant::now() + interval;
+            interval = (interval * 2).min(POLL_MAX);
+        }
+        async_engine::sleep(deadline.saturating_duration_since(Instant::now())).await;
+        latest
     }
 }
 
