@@ -28,7 +28,7 @@ pub(crate) fn run(args: &[&str]) -> io::Result<ExitCode> {
              or ghd wait run OWNER/REPO#RUN_ID --until completed (optional --timeout 0..1800)",
         )
     })?;
-    submit(&request)
+    submit(request)
 }
 
 pub(crate) fn run_pr(args: &[&str]) -> io::Result<ExitCode> {
@@ -38,7 +38,7 @@ pub(crate) fn run_pr(args: &[&str]) -> io::Result<ExitCode> {
             "expected ghd pr-wait OWNER/REPO#NUMBER [--timeout 0..1800]",
         )
     })?;
-    submit(&request)
+    submit(request)
 }
 
 fn parse_pr(args: &[&str]) -> Option<WaitRequest> {
@@ -49,7 +49,8 @@ fn parse_pr(args: &[&str]) -> Option<WaitRequest> {
     }
 }
 
-fn submit(request: &WaitRequest) -> io::Result<ExitCode> {
+fn submit(mut request: WaitRequest) -> io::Result<ExitCode> {
+    request.signal_url = std::env::var("GHD_SIGNAL_URL").ok();
     let (status, mut json) = client::call_with_timeout(
         "POST",
         "/v1/wait",
@@ -73,6 +74,8 @@ fn exit_code(status: u16) -> u8 {
         202 => 3,
         408 => 4,
         409 => 10,
+        404 | 403 => 11,
+        412 => 12,
         _ => 2,
     }
 }
@@ -104,6 +107,7 @@ fn request(kind: &str, target: &str, until: &str, timeout: u64) -> Option<WaitRe
         kind: kind.into(),
         until: until.into(),
         timeout,
+        signal_url: None,
     };
     valid(&request).then_some(request)
 }
@@ -138,6 +142,9 @@ mod tests {
 
     #[test]
     fn signal_outcomes_have_stable_exit_codes() {
-        assert_eq!([200, 202, 408, 409, 503].map(exit_code), [0, 3, 4, 10, 2]);
+        assert_eq!(
+            [200, 202, 408, 409, 404, 403, 412, 503].map(exit_code),
+            [0, 3, 4, 10, 11, 11, 12, 2]
+        );
     }
 }

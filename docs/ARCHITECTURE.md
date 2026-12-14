@@ -81,13 +81,17 @@ Load-bearing pieces:
 ### `crates/private/ghd-daemon`
 
 - owns the HTTP server, GitHub read cache, and watch subscriptions
-- shares one Signal `/v1/wait` long poll per active target and condition.
-  Signal's separate ledger event feed covers workflow events. PR and check
-  waits use the callback cache behind `/v1/wait`. The default PR wait omits
-  `until`. On older Signal deployments the daemon evaluates explicit
-  `checks_done` snapshots while continuing to use Signal
-- uses the existing conditional REST transport for degraded waits, caching
-  snapshots and reserving the last 300 core requests for other uses
+- shares a wait flight across callers with the same target, condition and
+  Signal origin. Each caller keeps its own deadline
+- verifies target access through the existing conditional GitHub transport
+  before trying Signal. Pending waits reuse ETags and back off from 15 to 120
+  seconds. Subsequent polling reserves the last 300 core requests for other
+  uses
+- races bounded Signal long polls against REST for callers who configure an
+  origin and reader. An unavailable or unknown Signal response leaves REST
+  in charge of the same deadline. When an older Signal endpoint rejects a
+  decisive request, the daemon can use an explicit `checks_done` snapshot
+  within the same long-poll limit
 
 ### `crates/private/ghd-platform`
 

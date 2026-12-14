@@ -110,7 +110,11 @@ impl Upstream {
         {
             self.counters.core_reset.store(reset, Ordering::Relaxed);
         }
-        let body = response.into_bytes().await?;
+        let body = if status == 200 {
+            response.into_bytes().await?
+        } else {
+            Vec::new()
+        };
         match status {
             304 => self.counters.sentinel_304.fetch_add(1, Ordering::Relaxed),
             _ => self.counters.sentinel_200.fetch_add(1, Ordering::Relaxed),

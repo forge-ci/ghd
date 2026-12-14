@@ -52,7 +52,7 @@ $ ghd pr view 2138 -R talos-hq/clud --json number,state,title,mergedAt
 }
 ```
 
-The daemon starts itself on first use. Push-driven waits use the Signal reader credential listed under Configuration.
+The daemon starts itself on first use. PR waits work with your GitHub login, including when Signal is disabled.
 
 > **PyPI:** the `ghd` name on PyPI is only a 0.0.0 reservation today.
 > `pip install ghd` will work with the first real release.
@@ -126,32 +126,35 @@ ghd --version | --help
   returns data from before a write.
 - A body with `errors` is printed and the command exits 1, as with gh.
 
-**`ghd pr-wait OWNER/REPO#NUMBER`** waits for the first decisive PR event
-and emits one JSON object with `outcome` and `terminal`. A `queued` result
-has `terminal: false`. Run the same command again to wait for the queue to
-resolve. A timeout also has `terminal: false`.
+**`ghd pr-wait`**
+
+The default returns the first decisive PR outcome: merged, checks passed,
+queued, check failure, dequeued, or closed. A queued result has
+`terminal: false`. Run the command again to wait for queue resolution.
+Failed checks include their names and URLs.
+`ghd wait pr` selects an explicit condition such as `--until merged`.
+`ghd wait run` waits for completion.
+
+Each invocation prints one JSON object and exits with one of these codes.
 
 | Exit code | Outcome |
 |---|---|
-| `0` | `merged` or `checks_passed` |
-| `3` | `queued` |
-| `10` | `check_failed`, `dequeued`, or `closed` |
-| `4` | `timeout` |
+| 0 | Merged, checks passed, or explicit condition matched |
+| 3 | Queued |
+| 4 | Deadline expired |
+| 10 | Failed checks, dequeued, or closed without merging |
+| 11 | GitHub target missing or forbidden. See `reason` in the JSON |
+| 12 | GitHub credentials missing or rejected. See `reason` in the JSON |
 
-Failed checks include their names and URLs. Older Signal deployments support
-PR and check snapshots. Queue events and required-check policy come from
-Signal's decisive endpoint.
+Every wait starts with an authorized GitHub snapshot. Pending waits share
+identical requests and poll with ETags after 15, 30, 60, and then 120 seconds.
+An authorized 304 does not consume GitHub's primary rate limit. `--timeout`
+defaults to 1800 seconds and applies across all wait phases. Use
+`--timeout 0` for one snapshot capped at eight seconds.
 
-**`ghd wait`** selects an explicit condition.
-- Prints one Signal-shaped JSON object. Exit codes are `0` for a match, `4`
-  for timeout and `10` for failure. A merge wait fails when the PR closes
-  without merging. A response with failing checks also exits `10`.
-- `--timeout` accepts 0–1800 seconds and defaults to 1800. The daemon shares an
-  active Signal wait across callers watching the same resource and condition.
-- Signal wakes the wait from GitHub webhooks without spending the workstation's
-  GitHub API budget. If Signal is unavailable, the daemon logs
-  `degraded=signal_unreachable` and uses budget-aware, conditional GitHub reads
-  at intervals of five minutes or more.
+Opt-in Signal waits have a three-second readiness limit and a five-second
+limit per long poll. An unavailable endpoint, silent response, or unknown
+state falls back to REST. `waits_degraded` counts those fallbacks.
 
 **`ghd stats`** prints the daemon's counters as JSON: `reads`,
 `served_fresh`, `sentinel_304_free`, `sentinel_200`, `graphql_queries`,
@@ -169,7 +172,8 @@ start lock means concurrent cold clients start exactly one daemon.
 | `GHD_FRESH_MS` | fresh window in milliseconds (default 2000), read once at daemon start |
 | `GHD_DEBUG` | when set, prints which step (`fresh`, `revalidated`, `fetched`) answered each read |
 | `GHD_EXE` | the `ghd` executable used to start the daemon, if not the current one |
-| `GHD_SIGNAL_TOKEN_FILE` | path to the organization-scoped Signal reader token file (default `~/.config/ghd/signal-reader.token`), selected at daemon start |
+| `GHD_SIGNAL_URL` | Signal origin for this wait. An empty value disables Signal. When unset, use the URL in `$XDG_CONFIG_HOME/ghd/signal-url` (default `~/.config/ghd/signal-url`) if present at daemon start |
+| `GHD_SIGNAL_TOKEN_FILE` | path to the organization-scoped Signal reader token file, selected at daemon start. Defaults to `signal-reader.token` next to the URL file |
 | `GH_TOKEN` / `GITHUB_TOKEN` | the token the daemon uses; falls back to `gh auth token` |
 
 ## Use it with agents

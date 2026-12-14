@@ -1,4 +1,4 @@
-//! Low-priority, conditional GitHub reads for degraded watches.
+//! Authorized, conditional GitHub snapshots for waits.
 
 use crate::decisive;
 use crate::upstream::Upstream;
@@ -6,11 +6,14 @@ use crate::watch::{Key, string};
 use kernal_api::async_engine::{self, Mutex};
 use kernal_api::json::{self, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const POLL_INTERVAL: Duration = Duration::from_secs(300);
+pub(crate) const SNAPSHOT_LIMIT: Duration = Duration::from_secs(8);
+pub(crate) const FRESH_FOR: Duration = Duration::from_secs(2);
+const CACHE_RETENTION: Duration = Duration::from_secs(300);
 const CORE_FLOOR: i64 = 300;
 type Object = BTreeMap<String, Value>;
 
@@ -19,7 +22,32 @@ struct Entry {
     attempted: Option<Instant>,
     etag: Option<String>,
     last: Option<Arc<Object>>,
-    valid: bool,
+    error: Option<SnapshotError>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SnapshotError {
+    Missing,
+    Forbidden,
+    NoAuth,
+    Unavailable,
+}
+
+impl SnapshotError {
+    pub fn response(self, key: &Key) -> Option<Object> {
+        let (outcome, reason, status) = match self {
+            Self::Missing => ("target_unavailable", "github_not_found", 404),
+            Self::Forbidden => ("target_unavailable", "github_forbidden", 403),
+            Self::NoAuth => ("no_auth", "github_auth_required", 401),
+            Self::Unavailable => return None,
+        };
+        let mut doc = key.snapshot();
+        doc.insert("outcome".into(), Value::String(outcome.into()));
+        doc.insert("reason".into(), Value::String(reason.into()));
+        doc.insert("terminal".into(), Value::Bool(true));
+        doc.insert("github_status".into(), Value::Unsigned(status));
+        Some(doc)
+    }
 }
 
 type Slot = Arc<Mutex<Entry>>;
@@ -27,6 +55,7 @@ type Slot = Arc<Mutex<Entry>>;
 pub(crate) struct Fallback {
     upstream: Arc<Upstream>,
     cache: Mutex<HashMap<String, (Instant, Slot)>>,
+    reported_queues: Mutex<HashMap<(String, u64), (u64, Instant)>>,
     degraded: AtomicU64,
     reads: async_engine::Semaphore,
 }
@@ -36,36 +65,23 @@ impl Fallback {
         Self {
             upstream,
             cache: Mutex::default(),
+            reported_queues: Mutex::default(),
             degraded: AtomicU64::new(0),
             reads: async_engine::Semaphore::new(4),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn revalidations(&self) -> u64 {
+        self.upstream.counters.sentinel_304.load(Ordering::Relaxed)
     }
 
     pub fn degraded(&self) -> u64 {
         self.degraded.load(Ordering::Relaxed)
     }
 
-    pub async fn wait(&self, key: &Key, deadline: Instant) -> Object {
+    pub fn signal_fallback(&self) {
         self.degraded.fetch_add(1, Ordering::Relaxed);
-        eprintln!("ghd wait degraded=signal_unreachable");
-        let mut latest = key.snapshot();
-        loop {
-            // Permit one bounded immediate snapshot even for --timeout 0.
-            if let Ok(Some(doc)) =
-                async_engine::timeout(Duration::from_secs(8), Box::pin(self.snapshot(key))).await
-            {
-                let terminal = string(doc.get("outcome")) != Some("timeout");
-                latest = doc;
-                if terminal {
-                    return latest;
-                }
-            }
-            let next = (Instant::now() + POLL_INTERVAL).min(deadline);
-            async_engine::sleep(next.saturating_duration_since(Instant::now())).await;
-            if next == deadline {
-                return latest;
-            }
-        }
     }
 
     fn budget_available(&self) -> bool {
@@ -77,16 +93,17 @@ impl Fallback {
         reset <= now as i64 || counters.core_remaining.load(Ordering::Relaxed) >= CORE_FLOOR
     }
 
-    async fn get(&self, path: String) -> Option<Arc<Object>> {
+    async fn get(&self, path: String, initial_target: bool) -> Result<Arc<Object>, SnapshotError> {
+        use SnapshotError::Unavailable;
         let slot = {
             let mut cache = self.cache.lock().await;
             let now = Instant::now();
             if cache.len() >= 1024 {
                 cache.retain(|_, (used, slot)| {
-                    used.elapsed() < POLL_INTERVAL || Arc::strong_count(slot) > 1
+                    used.elapsed() < CACHE_RETENTION || Arc::strong_count(slot) > 1
                 });
                 if cache.len() >= 1024 && !cache.contains_key(&path) {
-                    return None;
+                    return Err(Unavailable);
                 }
             }
             let (used, slot) = cache
@@ -96,44 +113,59 @@ impl Fallback {
             Arc::clone(slot)
         };
         let mut entry = slot.lock().await;
-        if entry
-            .attempted
-            .is_some_and(|at| at.elapsed() < POLL_INTERVAL)
-        {
-            return entry.valid.then(|| entry.last.clone()).flatten();
+        if entry.attempted.is_some_and(|at| at.elapsed() < FRESH_FOR) {
+            return entry
+                .error
+                .map_or_else(|| entry.last.clone().ok_or(Unavailable), Err);
         }
         let _permit = self.reads.acquire().await;
-        if !self.budget_available() {
-            return None;
+        // The first target read always checks the caller's access.
+        if !initial_target && !self.budget_available() {
+            return Err(Unavailable);
         }
-        entry.attempted = Some(Instant::now());
-        entry.valid = false;
-        let (status, etag, body) = self
+        entry.attempted = None;
+        let response = self
             .upstream
             .conditional_get(&path, entry.etag.as_deref())
-            .await
-            .ok()?;
-        if status == 200 {
-            let Value::Object(doc) = json::parse(&body).ok()? else {
-                return None;
-            };
-            entry.last = Some(Arc::new(doc));
-            entry.etag = etag;
-        } else if status != 304 {
-            return None;
-        }
-        entry.valid = true;
-        entry.last.clone()
+            .await;
+        entry.attempted = Some(Instant::now());
+        entry.error = Some(Unavailable);
+        let (status, etag, body) = response.map_err(|_| Unavailable)?;
+        entry.error = match status {
+            200 => {
+                let Ok(value) = json::parse(&body) else {
+                    return Err(Unavailable);
+                };
+                let doc = match value {
+                    Value::Object(doc) => doc,
+                    Value::Array(items) => Object::from([("items".into(), Value::Array(items))]),
+                    _ => return Err(Unavailable),
+                };
+                entry.last = Some(Arc::new(doc));
+                entry.etag = etag;
+                None
+            }
+            304 => None,
+            401 => Some(SnapshotError::NoAuth),
+            403 => Some(SnapshotError::Forbidden),
+            404 => Some(SnapshotError::Missing),
+            _ => Some(Unavailable),
+        };
+        entry
+            .error
+            .map_or_else(|| entry.last.clone().ok_or(Unavailable), Err)
     }
 
-    async fn snapshot(&self, key: &Key) -> Option<Object> {
+    pub async fn snapshot(&self, key: &Key, initial: bool) -> Result<Object, SnapshotError> {
         let mut doc = key.snapshot();
         let api = format!("/repos/{}", key.repo);
         let (state, outcome) = if key.kind == "run" {
-            let run = self.get(format!("{api}/actions/runs/{}", key.id)).await?;
+            let run = self
+                .get(format!("{api}/actions/runs/{}", key.id), initial)
+                .await?;
             copy(&mut doc, "head_sha", run.get("head_sha"));
             copy(&mut doc, "conclusion", run.get("conclusion"));
-            let state = string(run.get("status"))?;
+            let state = string(run.get("status")).ok_or(SnapshotError::Unavailable)?;
             let outcome = match (state, string(run.get("conclusion"))) {
                 ("completed", Some("success" | "neutral" | "skipped")) => "matched",
                 ("completed", _) => "failure",
@@ -141,32 +173,94 @@ impl Fallback {
             };
             (state.to_owned(), outcome)
         } else {
-            let pr = self.get(format!("{api}/pulls/{}", key.id)).await?;
+            let pr = self.get(format!("{api}/pulls/{}", key.id), initial).await?;
             let head = object(pr.get("head")).and_then(|head| head.get("sha"));
             copy(&mut doc, "head_sha", head);
             copy(&mut doc, "mergeable", pr.get("mergeable"));
             let state = if matches!(pr.get("merged"), Some(Value::Bool(true))) {
                 "merged"
             } else {
-                string(pr.get("state"))?
+                string(pr.get("state")).ok_or(SnapshotError::Unavailable)?
             };
             let outcome = match (key.until.as_str(), state) {
+                ("", "merged") => "merged",
+                ("", "closed") => "closed",
                 ("merged", "closed") => "failure",
                 ("merged" | "closed", "merged") | ("closed", "closed") => "matched",
-                ("checks_done", _) | ("", "open") => {
-                    self.checks(&api, head, state, &mut doc, key.until.is_empty())
-                        .await
-                }
+                ("checks_done", _) => self.checks(&api, head, state, None, &mut doc).await?,
+                ("", "open") => self.decisive_pr(key, &api, head, &pr, &mut doc).await?,
                 _ => "timeout",
             };
             (state.to_owned(), outcome)
         };
         doc.insert("state".into(), Value::String(state));
-        doc.insert("outcome".into(), Value::String(outcome.into()));
         if key.until.is_empty() {
-            decisive::from_snapshot(key, &mut doc);
+            decisive::normalize(key, &mut doc, outcome);
+        } else {
+            doc.insert("outcome".into(), Value::String(outcome.into()));
         }
-        Some(doc)
+        Ok(doc)
+    }
+
+    async fn decisive_pr(
+        &self,
+        key: &Key,
+        api: &str,
+        head: Option<&Value>,
+        pr: &Object,
+        doc: &mut Object,
+    ) -> Result<&'static str, SnapshotError> {
+        let (timeline, checks) = async_engine::join(
+            Box::pin(self.inventory(format!("{api}/issues/{}/timeline", key.id), "items")),
+            Box::pin(self.checks(api, head, "open", Some(pr), doc)),
+        )
+        .await;
+        let timeline = timeline?;
+        let queue = queue_outcome(&timeline);
+        if matches!(queue, Some(QueueEvent::Removed)) {
+            doc.insert(
+                "reason".into(),
+                Value::String("removed_from_merge_queue".into()),
+            );
+            return Ok("dequeued");
+        }
+        let checks = checks?;
+        Ok(match checks {
+            "failure" => "check_failed",
+            _ => match queue {
+                Some(QueueEvent::Added(id)) if self.report_queue(key, id).await => "queued",
+                Some(_) => "timeout",
+                None if checks == "matched" => "checks_passed",
+                None => "timeout",
+            },
+        })
+    }
+
+    async fn report_queue(&self, key: &Key, id: Option<u64>) -> bool {
+        let Some(id) = id else {
+            return true;
+        };
+        let mut reported = self.reported_queues.lock().await;
+        if reported.len() >= 1024 {
+            reported.retain(|_, (_, seen)| seen.elapsed() < CACHE_RETENTION);
+        }
+        let target = (key.repo.clone(), key.id);
+        if reported.len() >= 1024 && !reported.contains_key(&target) {
+            return true;
+        }
+        reported
+            .insert(target, (id, Instant::now()))
+            .is_none_or(|(previous, _)| previous != id)
+    }
+
+    pub async fn reported_queue(&self, key: &Key) -> bool {
+        key.until.is_empty()
+            && self
+                .reported_queues
+                .lock()
+                .await
+                .get(&(key.repo.clone(), key.id))
+                .is_some_and(|(_, seen)| seen.elapsed() < CACHE_RETENTION)
     }
 
     async fn checks(
@@ -174,9 +268,9 @@ impl Fallback {
         api: &str,
         head: Option<&Value>,
         state: &str,
+        pr: Option<&Object>,
         doc: &mut Object,
-        decisive: bool,
-    ) -> &'static str {
+    ) -> Result<&'static str, SnapshotError> {
         let unresolved = if state == "closed" {
             "failure"
         } else {
@@ -185,16 +279,17 @@ impl Fallback {
         let Some(sha) =
             string(head).filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         else {
-            return unresolved;
+            return Ok(unresolved);
         };
         let (checks, statuses) = async_engine::join(
             Box::pin(self.inventory(format!("{api}/commits/{sha}/check-runs"), "check_runs")),
             Box::pin(self.inventory(format!("{api}/commits/{sha}/status"), "statuses")),
         )
         .await;
-        let (Some(checks), Some(statuses)) = (checks, statuses) else {
-            return unresolved;
-        };
+        let (checks, statuses) = (checks?, statuses?);
+        if pr.is_some() && checks.is_empty() && statuses.is_empty() {
+            return Ok(unresolved);
+        }
         let mut failed = Vec::new();
         let check_pending = checks
             .iter()
@@ -202,20 +297,37 @@ impl Fallback {
         let status_pending = statuses
             .iter()
             .any(|s| string(s.get("state")) == Some("pending"));
-        failed.extend(checks.iter().filter_map(|c| failed_check(c, decisive)));
-        failed.extend(statuses.iter().filter_map(|s| failed_status(s, decisive)));
-        let pending = check_pending
-            || status_pending
-            || (decisive && checks.is_empty() && statuses.is_empty());
-        let outcome = match (failed.is_empty(), pending) {
-            (false, _) => "failure",
-            (true, false) => "matched",
-            (true, true) => unresolved,
+        failed.extend(
+            checks
+                .iter()
+                .filter_map(|check| failed_check(check, pr.is_some())),
+        );
+        failed.extend(
+            statuses
+                .iter()
+                .filter_map(|status| failed_status(status, pr.is_some())),
+        );
+        let pending = check_pending || status_pending;
+        let outcome = if !failed.is_empty() {
+            "failure"
+        } else if let Some(pr) = pr {
+            if self
+                .required_passed(api, pr, &checks, &statuses, pending)
+                .await
+            {
+                "matched"
+            } else {
+                unresolved
+            }
+        } else if pending {
+            unresolved
+        } else {
+            "matched"
         };
         doc.insert("failing_checks".into(), Value::Array(failed));
         let checks_state = if pending { "pending" } else { "completed" };
         doc.insert("checks_state".into(), Value::String(checks_state.into()));
-        if !pending {
+        if matches!(outcome, "matched" | "failure") {
             let conclusion = if outcome == "matched" {
                 "success"
             } else {
@@ -223,23 +335,153 @@ impl Fallback {
             };
             doc.insert("conclusion".into(), Value::String(conclusion.into()));
         }
-        outcome
+        Ok(outcome)
     }
 
-    async fn inventory(&self, path: String, member: &str) -> Option<Vec<Object>> {
+    async fn required_passed(
+        &self,
+        api: &str,
+        pr: &Object,
+        checks: &[Object],
+        statuses: &[Object],
+        pending: bool,
+    ) -> bool {
+        if matches!(pr.get("draft"), Some(Value::Bool(true))) {
+            return false;
+        }
+        if matches!(
+            string(pr.get("mergeable_state")),
+            Some("clean" | "unstable")
+        ) && !pending
+        {
+            return true;
+        }
+        let Some(base) = object(pr.get("base")).and_then(|base| string(base.get("ref"))) else {
+            return false;
+        };
+        let branch = encode_segment(base);
+        let (classic, rules) = async_engine::join(
+            Box::pin(self.get(format!("{api}/branches/{branch}"), false)),
+            Box::pin(self.inventory(format!("{api}/rules/branches/{branch}"), "items")),
+        )
+        .await;
+        let (Ok(classic), Ok(rules)) = (classic, rules) else {
+            return false;
+        };
+        let classic = object(classic.get("protection"))
+            .and_then(|protection| object(protection.get("required_status_checks")));
+        let contexts = classic.map_or(&[][..], |policy| array(policy.get("contexts")));
+        let classic_checks = classic.map_or(&[][..], |policy| array(policy.get("checks")));
+        let rule_checks = rules
+            .iter()
+            .filter(|rule| string(rule.get("type")) == Some("required_status_checks"))
+            .filter_map(|rule| object(rule.get("parameters")))
+            .flat_map(|parameters| array(parameters.get("required_status_checks")));
+        let requirements: Vec<_> = classic_checks.iter().chain(rule_checks).collect();
+        if requirements.is_empty() && contexts.is_empty() {
+            return !pending
+                && !rules
+                    .iter()
+                    .any(|rule| string(rule.get("type")) == Some("workflows"));
+        }
+        requirements.iter().all(|requirement| {
+            let Some(requirement) = object(Some(requirement)) else {
+                return false;
+            };
+            let Some(context) = string(requirement.get("context")) else {
+                return false;
+            };
+            let app = number(
+                requirement
+                    .get("app_id")
+                    .or_else(|| requirement.get("integration_id")),
+            )
+            .filter(|id| *id != 0);
+            context_passed(context, app, checks, statuses)
+        }) && contexts.iter().all(|context| {
+            string(Some(context))
+                .is_some_and(|context| context_passed(context, None, checks, statuses))
+        })
+    }
+
+    async fn inventory(&self, path: String, member: &str) -> Result<Vec<Object>, SnapshotError> {
         let mut inventory = Vec::new();
         for page in 1.. {
-            let doc = self.get(format!("{path}?per_page=100&page={page}")).await?;
+            let doc = self
+                .get(format!("{path}?per_page=100&page={page}"), false)
+                .await?;
             let Some(Value::Array(items)) = doc.get(member) else {
-                return None;
+                return Err(SnapshotError::Unavailable);
             };
             inventory.extend(items.iter().filter_map(|v| object(Some(v)).cloned()));
             if items.len() < 100 || number(doc.get("total_count")) == Some(inventory.len() as u64) {
-                return Some(inventory);
+                return Ok(inventory);
             }
         }
-        None
+        Err(SnapshotError::Unavailable)
     }
+}
+
+enum QueueEvent {
+    Added(Option<u64>),
+    Removed,
+}
+
+// GitHub emits both removal after a merge and removal without merging.
+// The caller checks the PR state before interpreting the timeline.
+fn queue_outcome(events: &[Object]) -> Option<QueueEvent> {
+    for event in events.iter().rev() {
+        match string(event.get("event")) {
+            Some("added_to_merge_queue") => {
+                return Some(QueueEvent::Added(number(event.get("id"))));
+            }
+            Some("removed_from_merge_queue") => return Some(QueueEvent::Removed),
+            Some("reopened" | "head_ref_force_pushed" | "base_ref_changed" | "committed") => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn encode_segment(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+fn array(value: Option<&Value>) -> &[Value] {
+    match value {
+        Some(Value::Array(items)) => items,
+        _ => &[],
+    }
+}
+
+fn context_passed(context: &str, app: Option<u64>, checks: &[Object], statuses: &[Object]) -> bool {
+    let observed_checks = checks.iter().filter(|check| {
+        string(check.get("name")) == Some(context)
+            && app.is_none_or(|id| {
+                object(check.get("app")).and_then(|app| number(app.get("id"))) == Some(id)
+            })
+    });
+    let observed_statuses = statuses
+        .iter()
+        .filter(|status| app.is_none() && string(status.get("context")) == Some(context));
+    let mut observed = observed_checks
+        .map(|check| {
+            string(check.get("status")) == Some("completed")
+                && matches!(
+                    string(check.get("conclusion")),
+                    Some("success" | "neutral" | "skipped")
+                )
+        })
+        .chain(observed_statuses.map(|status| string(status.get("state")) == Some("success")));
+    observed.next() == Some(true) && observed.all(|passed| passed)
 }
 
 fn object(value: Option<&Value>) -> Option<&Object> {
@@ -274,7 +516,7 @@ fn failed_check(check: &Object, decisive: bool) -> Option<Value> {
             check.get("name"),
             check.get("id"),
             decisive
-                .then(|| string(check.get("details_url")).or_else(|| string(check.get("html_url"))))
+                .then(|| check.get("details_url").or_else(|| check.get("html_url")))
                 .flatten(),
         )
     })
@@ -285,19 +527,17 @@ fn failed_status(status: &Object, decisive: bool) -> Option<Value> {
         check_failure(
             status.get("context"),
             None,
-            decisive.then(|| string(status.get("target_url"))).flatten(),
+            status.get("target_url").filter(|_| decisive),
         )
     })
 }
 
-fn check_failure(name: Option<&Value>, check: Option<&Value>, url: Option<&str>) -> Value {
-    let mut doc = Object::from([
+fn check_failure(name: Option<&Value>, check: Option<&Value>, url: Option<&Value>) -> Value {
+    let mut failure = Object::from([
         ("name".into(), name.cloned().unwrap_or(Value::Null)),
         ("job_id".into(), Value::Null),
         ("check_id".into(), check.cloned().unwrap_or(Value::Null)),
     ]);
-    if let Some(url) = url {
-        doc.insert("url".into(), Value::String(url.into()));
-    }
-    Value::Object(doc)
+    copy(&mut failure, "url", url);
+    Value::Object(failure)
 }

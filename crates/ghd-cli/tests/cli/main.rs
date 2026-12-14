@@ -116,6 +116,9 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
         (409, 10, "dequeued", Some(true)),
         (409, 10, "closed", Some(true)),
         (408, 4, "timeout", Some(false)),
+        (403, 11, "target_unavailable", Some(true)),
+        (404, 11, "target_unavailable", Some(true)),
+        (412, 12, "no_auth", Some(true)),
     ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("mock daemon listener");
         let port = listener.local_addr().expect("listener address").port();
@@ -182,4 +185,27 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
         daemon.join().expect("served the wait");
     }
     std::fs::remove_dir_all(root).expect("remove mock state");
+}
+
+#[test]
+fn a_cold_wait_without_github_credentials_exits_with_a_json_reason() {
+    let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("test binary");
+    let root = std::env::temp_dir().join(format!("ghd-cli-no-auth-{}", std::process::id()));
+    std::fs::create_dir(&root).expect("isolated state");
+    let output = Command::new(bin)
+        .env("XDG_STATE_HOME", &root)
+        .env("LOCALAPPDATA", &root)
+        .env("HOME", &root)
+        .env("PATH", &root)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .args(["pr-wait", "owner/repo#7", "--timeout", "30"])
+        .output()
+        .expect("run wait");
+    assert_eq!(output.status.code(), Some(12));
+    assert_eq!(
+        output.stdout,
+        b"{\"outcome\":\"no_auth\",\"reason\":\"github_auth_required\",\"terminal\":true}\n"
+    );
+    std::fs::remove_dir_all(root).expect("remove isolated state");
 }
