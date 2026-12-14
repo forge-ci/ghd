@@ -24,7 +24,7 @@ anyhow = "1"
 # lockfile refresh. kernal-api is the only async/HTTP/JSON facade; no crate
 # here names tokio, reqwest, hyper or serde directly.
 # The HTTP client's TLS backend is chosen per target in ghd-daemon's manifest.
-kernal-api = { version = "=0.1.32", features = ["http-server", "json", "secure-random"] }
+kernal-api = { version = "=0.1.48", features = ["http-server", "json", "secure-random"] }
 prost = { version = "=0.14.1", default-features = false, features = ["derive", "std"] }
 pyo3 = { version = "0.29.2", features = ["extension-module", "abi3-py310"] }
 
@@ -100,8 +100,6 @@ extra = [
     ["uv", "run", "--no-project", "--with", "ruff==0.15.18", "ruff", "format", "--check", "--config", "pyproject.toml", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"],
 ]
 
-# Bridge until kernal-api 0.1.32 (first release with `http-client-rustls`) is
-# on crates.io: remove this table once it is published. Pinned to an exact
-# kernal-api main commit.
+# Bridge until crates.io has the upstream fix for the yanked serde pin (kernal-api#709).
 [patch.crates-io]
-kernal-api = { git = "https://github.com/forge-ci/kernal-api", rev = "79b60ffa1f85b834c7096b679929c54862313a15" }
+kernal-api = { git = "https://github.com/forge-ci/kernal-api", rev = "e04a5028cb640e621a8a25c56b05f45a524164eb" }

@@ -316,6 +316,10 @@ impl Watches {
         }
     }
 
+    #[expect(
+        deprecated,
+        reason = "the shared watch already uses the caller's deadline"
+    )]
     async fn wait(
         self: &Arc<Self>,
         key: Key,

@@ -124,6 +124,10 @@ impl Upstream {
 
     /// Fetch one PR's fields, sharing a single GraphQL query with every other
     /// PR of the same repo requested inside the batch window.
+    #[expect(
+        deprecated,
+        reason = "batch callers wait for the shared upstream result"
+    )]
     pub async fn pull_request(
         self: &Arc<Self>,
         owner: &str,
@@ -165,6 +169,10 @@ impl Upstream {
         }
     }
 
+    #[expect(
+        deprecated,
+        reason = "a flushed batch must be removed before fetching upstream"
+    )]
     async fn flush(self: Arc<Self>, key: (String, String)) {
         async_engine::sleep(self.window).await;
         let Some(batch) = self.batches.lock().await.remove(&key) else {

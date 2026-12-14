@@ -4,6 +4,10 @@ use kernal_api::http_server::{self, Request, Server};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[expect(
+    deprecated,
+    reason = "tests drive their own deadlines and server shutdown"
+)]
 fn run_test(test: impl std::future::Future<Output = ()>) {
     RuntimeBuilder::current_thread()
         .enable_all()
