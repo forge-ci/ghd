@@ -59,7 +59,7 @@ private = "crates/private/*"        # publish = false, no [features], no cfg(fea
 ship    = [[], ["daemon"]]            # the ONLY amalgam feature sets ever compiled
 
 [rust.tests]                        # test functions are free; test binaries are declared and capped
-max-binary = "40MB"
+max-binary = "48MB"                 # ghd-daemon:lib measured at 42.8MB (coherent caching + watch modules)
 max-total  = "150MB"
 # "<crate>:lib" = the lib unit-test harness; "<crate>:bin:<name>" = a bin's harness;
 # "<crate>:test:<name>" = an integration-test target (tests/<name>.rs or tests/<name>/main.rs)
