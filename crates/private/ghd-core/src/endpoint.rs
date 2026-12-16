@@ -6,7 +6,7 @@
 //! disagree run side by side, and nobody has to kill the other's daemon.
 //! Daemons from before the handshake wrote the bare `endpoint` file.
 
-use crate::platform;
+use crate::{identity::Identity, platform};
 use std::io;
 use std::path::PathBuf;
 
@@ -17,19 +17,20 @@ pub struct Endpoint {
 }
 
 pub fn state_dir() -> io::Result<PathBuf> {
-    platform::fs::state_dir()
+    directory(&Identity::resolve(None)?)
 }
 
 /// The client/daemon wire protocol. Bump it on ANY change to a request or
-/// response field or its meaning (e.g. 2: `PrViewRequest.compact`, #23).
-pub const PROTOCOL: u32 = 5;
+/// response field or its meaning (e.g. 2: `PrViewRequest.compact`, #23;
+/// 6: identity-isolated coherent caching & snapshots, #18).
+pub const PROTOCOL: u32 = 6;
 
 /// `<name>-p<PROTOCOL>`: per-protocol state files (endpoint, lock, log).
 pub fn versioned(name: &str) -> String {
     format!("{name}-p{PROTOCOL}")
 }
 
-fn file_name() -> String {
+pub fn file_name() -> String {
     versioned("endpoint")
 }
 
@@ -38,8 +39,12 @@ pub fn health_body() -> String {
     format!("ok protocol={PROTOCOL}")
 }
 
-fn path() -> io::Result<PathBuf> {
-    Ok(state_dir()?.join(file_name()))
+pub fn directory(identity: &Identity) -> io::Result<PathBuf> {
+    Ok(identity.directory(&platform::fs::state_dir()?))
+}
+
+pub fn path_for(identity: &Identity) -> io::Result<PathBuf> {
+    Ok(directory(identity)?.join(file_name()))
 }
 
 pub fn parse(text: &str) -> io::Result<Endpoint> {
@@ -55,14 +60,29 @@ pub fn parse(text: &str) -> io::Result<Endpoint> {
 }
 
 pub fn read() -> io::Result<Endpoint> {
-    parse(&std::fs::read_to_string(path()?)?)
+    read_for(&Identity::resolve(None)?)
+}
+
+pub fn read_for(identity: &Identity) -> io::Result<Endpoint> {
+    let bytes = platform::fs::read_private_file(&path_for(identity)?, 4096)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    parse(text)
 }
 
 pub fn write(endpoint: &Endpoint) -> io::Result<()> {
-    let dir = state_dir()?;
-    platform::fs::create_private_dir(&dir)?;
+    write_for(&Identity::resolve(None)?, endpoint)
+}
+
+pub fn write_for(identity: &Identity, endpoint: &Endpoint) -> io::Result<()> {
+    let dir = directory(identity)?;
+    write_in_dir(&dir, endpoint)
+}
+
+pub fn write_in_dir(dir: &std::path::Path, endpoint: &Endpoint) -> io::Result<()> {
+    platform::fs::create_private_dir(dir)?;
     platform::fs::write_private(
-        &path()?,
+        &dir.join(file_name()),
         format!("{} {}\n", endpoint.port, endpoint.token).as_bytes(),
     )
 }
@@ -70,6 +90,50 @@ pub fn write(endpoint: &Endpoint) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_child() {
+        if std::env::var_os("GHD_IDENTITY_TEST").is_some() {
+            println!(
+                "GHD_TEST_PATH={}",
+                state_dir().expect("state directory").display()
+            );
+        }
+    }
+
+    fn child_path(host: &str, token: &str) -> String {
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "endpoint::tests::identity_child", "--nocapture"])
+            .env("GHD_IDENTITY_TEST", "1")
+            .env("GH_HOST", host)
+            .env("GH_TOKEN", token)
+            .env("GH_ENTERPRISE_TOKEN", token)
+            .output()
+            .expect("child test");
+        assert!(output.status.success(), "child failed");
+        String::from_utf8(output.stdout)
+            .expect("utf8")
+            .lines()
+            .find_map(|line| line.strip_prefix("GHD_TEST_PATH="))
+            .expect("directory marker")
+            .to_string()
+    }
+
+    #[test]
+    fn credentials_and_hosts_cannot_share_a_daemon_directory() {
+        let first = child_path("github.com", "test-identity-a");
+        let rotated = child_path("github.com", "test-identity-b");
+        let enterprise = child_path("github.example.com", "test-identity-a");
+        assert_ne!(
+            first, rotated,
+            "token rotation must select a different daemon"
+        );
+        assert_ne!(first, enterprise, "hosts must not share a daemon");
+        assert!(
+            !first.contains("test-identity-a"),
+            "do not expose tokens in paths"
+        );
+    }
 
     #[test]
     fn parses_port_and_token() {

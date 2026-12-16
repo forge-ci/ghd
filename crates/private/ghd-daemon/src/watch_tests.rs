@@ -54,7 +54,13 @@ const OPEN: &[u8] = br#"{"state":"open","merged":false}"#;
 const MERGED: &[u8] = br#"{"state":"closed","merged":true,"head":{"sha":"123"}}"#;
 
 fn watches(api: String, token_file: Option<PathBuf>) -> Watches {
-    let mut upstream = Upstream::new("mock".into(), Duration::ZERO).expect("mock upstream");
+    static NEXT_WATCH: AtomicUsize = AtomicUsize::new(0);
+    let seq = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
+    let identity =
+        ghd_core::identity::Identity::from_token("github.com", "mock".into()).expect("identity");
+    let dir = std::env::temp_dir().join(format!("ghd-watch-gov-{}-{seq}", std::process::id()));
+    let control = crate::governance::Control::at(dir, identity.key().into(), 0);
+    let mut upstream = Upstream::new(&identity, Duration::ZERO, control).expect("mock upstream");
     upstream.api = api;
     Watches::with_signal(
         Signal::new(token_file).expect("signal client"),

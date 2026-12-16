@@ -75,7 +75,13 @@ fn help_lists_the_subcommands() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     for sub in [
-        "pr view", "pr-wait", "wait pr", "wait run", "stats", "daemon",
+        "gh <args...>",
+        "pr view",
+        "pr-wait",
+        "wait pr",
+        "wait run",
+        "stats",
+        "daemon",
     ] {
         assert!(stdout.contains(sub), "--help is missing {sub:?}: {stdout}");
     }
@@ -96,15 +102,9 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
     let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("installed test binary");
     let root = std::env::temp_dir().join(format!("ghd-cli-wait-test-{}", std::process::id()));
     std::fs::create_dir(&root).expect("test state root");
-    let endpoint = ghd::endpoint::versioned("endpoint");
-    // The platform facade selects one of these two layouts.
-    let dirs = [
-        root.join("ghd"),
-        root.join("Library/Application Support/ghd"),
-    ];
-    for dir in &dirs {
-        std::fs::create_dir_all(dir).expect("test state directory");
-    }
+    let identity = ghd::identity::Identity::from_token("github.com", "mock-wait-token".into())
+        .expect("mock identity");
+    let dir = identity.directory(&root);
     for (status, exit, outcome, terminal) in [
         (200, 0, "matched", None),
         (408, 4, "timeout", None),
@@ -122,9 +122,14 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
     ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("mock daemon listener");
         let port = listener.local_addr().expect("listener address").port();
-        for dir in &dirs {
-            std::fs::write(dir.join(&endpoint), format!("{port} mock-ipc")).expect("mock endpoint");
-        }
+        ghd::endpoint::write_in_dir(
+            &dir,
+            &ghd::endpoint::Endpoint {
+                port,
+                token: "mock-ipc".into(),
+            },
+        )
+        .expect("mock endpoint");
         let (args, json) = if let Some(terminal) = terminal {
             (
                 vec!["pr-wait", "owner/repo#7"],
@@ -174,9 +179,9 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
             .expect("mock response");
         });
         let output = Command::new(&bin)
-            .env("XDG_STATE_HOME", &root)
-            .env("LOCALAPPDATA", &root)
-            .env("HOME", &root)
+            .env("GHD_STATE_DIR", &root)
+            .env("GH_HOST", "github.com")
+            .env("GH_TOKEN", "mock-wait-token")
             .args(args)
             .output()
             .expect("run wait");
@@ -193,10 +198,12 @@ fn a_cold_wait_without_github_credentials_exits_with_a_json_reason() {
     let root = std::env::temp_dir().join(format!("ghd-cli-no-auth-{}", std::process::id()));
     std::fs::create_dir(&root).expect("isolated state");
     let output = Command::new(bin)
-        .env("XDG_STATE_HOME", &root)
-        .env("LOCALAPPDATA", &root)
-        .env("HOME", &root)
+        .env("GHD_STATE_DIR", &root)
         .env("PATH", &root)
+        .env_remove("GHD_GH_PATH")
+        .env_remove("GHD_REAL_GH")
+        .env_remove("GHD_MANAGED_GH_DIR")
+        .env_remove("GH_HOST")
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .args(["pr-wait", "owner/repo#7", "--timeout", "30"])
@@ -208,4 +215,125 @@ fn a_cold_wait_without_github_credentials_exits_with_a_json_reason() {
         b"{\"outcome\":\"no_auth\",\"reason\":\"github_auth_required\",\"terminal\":true}\n"
     );
     std::fs::remove_dir_all(root).expect("remove isolated state");
+}
+
+#[cfg(test)]
+mod passthrough_tests {
+    use super::*;
+
+    struct FixtureState(std::path::PathBuf);
+
+    impl Drop for FixtureState {
+        fn drop(&mut self) {
+            if self.0.exists() {
+                std::fs::remove_dir_all(&self.0).expect("clean fixture state");
+            }
+        }
+    }
+
+    #[test]
+    fn passthrough_fixture() {
+        if std::env::var_os("GHD_FIXTURE").is_none() {
+            return;
+        }
+        use std::io::Read;
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).expect("stdin");
+        println!("FIXTURE_STDIN={input}");
+        println!(
+            "FIXTURE_ARGS={:?}",
+            std::env::args().skip(1).collect::<Vec<_>>()
+        );
+        eprintln!("fixture-stderr");
+        std::process::exit(7);
+    }
+
+    #[test]
+    fn unbrokered_commands_do_not_resolve_credentials() {
+        let root =
+            std::env::temp_dir().join(format!("ghd-local-command-test-{}", std::process::id()));
+        assert!(!root.exists());
+        let _cleanup = FixtureState(root.clone());
+        let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("binary");
+        let fixture = std::env::current_exe().expect("fixture executable");
+        for args in [["auth", "status"], ["config", "list"]] {
+            let output = Command::new(&bin)
+                .arg("gh")
+                .args(args)
+                .env("GHD_GH_PATH", &fixture)
+                .env("GHD_STATE_DIR", &root)
+                .env_remove("GH_TOKEN")
+                .env_remove("GITHUB_TOKEN")
+                .env_remove("GH_ENTERPRISE_TOKEN")
+                .env_remove("GITHUB_ENTERPRISE_TOKEN")
+                .output()
+                .expect("local passthrough");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // The real-gh fixture is this executable's test harness. Its
+            // output proves execution reached it without daemon discovery.
+            assert!(String::from_utf8_lossy(&output.stdout).contains("test result: ok"));
+            assert!(
+                !root.exists(),
+                "local commands cannot create a daemon or write journal"
+            );
+        }
+    }
+
+    #[test]
+    fn passthrough_preserves_stdin_literal_args_stderr_and_exit_code() {
+        use std::io::Write;
+        let root =
+            std::env::temp_dir().join(format!("ghd-passthrough-test-{}", std::process::id()));
+        assert!(!root.exists(), "test owns a fresh directory");
+        let _cleanup = FixtureState(root.clone());
+        let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("binary");
+        let fixture = std::env::current_exe().expect("fixture executable");
+        let mut child = Command::new(bin)
+            .args([
+                "gh",
+                "--exact",
+                "passthrough_tests::passthrough_fixture",
+                "--nocapture",
+                "--",
+                "--jq",
+                ".title",
+                "--template",
+                "{{ .title }}",
+                "@-",
+            ])
+            .env("GHD_GH_PATH", fixture)
+            .env("GHD_FIXTURE", "1")
+            .env("GHD_STATE_DIR", &root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn ghd");
+        child
+            .stdin
+            .take()
+            .expect("stdin pipe")
+            .write_all(b"piped-body")
+            .expect("write stdin");
+        let output = child.wait_with_output().expect("output");
+        assert_eq!(output.status.code(), Some(7));
+        assert!(
+            ghd::coherence::Journal::at(root.join("coherence-v1"))
+                .epoch()
+                .is_err(),
+            "a nonzero writer may have partially succeeded and must remain fenced"
+        );
+        let stdout = String::from_utf8(output.stdout).expect("UTF8");
+        assert!(stdout.contains("FIXTURE_STDIN=piped-body"));
+        assert!(stdout.contains("--jq") && stdout.contains(".title"));
+        assert!(stdout.contains("{{ .title }}") && stdout.contains("@-"));
+        assert_eq!(
+            String::from_utf8(output.stderr).expect("stderr"),
+            "fixture-stderr\n"
+        );
+    }
 }

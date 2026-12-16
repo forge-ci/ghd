@@ -19,6 +19,8 @@ repository = "https://github.com/forge-ci/ghd"
 homepage = "https://github.com/forge-ci/ghd"
 
 [workspace.dependencies]
+httpdate = "=1.0.3"
+graphql-parser = { version = "=0.4.1", default-features = false }
 anyhow = "1"
 # Exact pins (obs-rust #2056 convention): behaviour cannot drift under a
 # lockfile refresh. kernal-api is the only async/HTTP/JSON facade; no crate
@@ -96,8 +98,8 @@ libraries = [{ path = "dylints/platform_boundary" }]
 steps = ["fmt", "clippy", "dylint"]
 extra = [
     ["uv", "run", "--no-project", "--with", "basedpyright", "--with", "pytest", "--with", "pyyaml", "basedpyright"],
-    ["uv", "run", "--no-project", "--with", "ruff==0.15.18", "ruff", "check", "--config", "pyproject.toml", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"],
-    ["uv", "run", "--no-project", "--with", "ruff==0.15.18", "ruff", "format", "--check", "--config", "pyproject.toml", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"],
+    ["uv", "run", "--no-project", "--with", "ruff==0.15.18", "ruff", "check", "--config", "pyproject.toml", "agent-plugin", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"],
+    ["uv", "run", "--no-project", "--with", "ruff==0.15.18", "ruff", "format", "--check", "--config", "pyproject.toml", "agent-plugin", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"],
 ]
 
 # Bridge until crates.io has the upstream fix for the yanked serde pin (kernal-api#709).
