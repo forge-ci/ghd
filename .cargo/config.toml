@@ -1,0 +1,11 @@
+# Fleet rule RUST-042 (forge-ci/ci.yml, docs/policy-rust.md#RUST-035): every
+# Rust build in this workspace is compiled with `--cfg tokio_unstable`, so
+# tokio's unstable runtime surface (task dumps, runtime metrics, task ids) is
+# available to whichever crate wants it.
+#
+# Cargo does not merge rustflags sources: a `[target.*] rustflags`, RUSTFLAGS,
+# CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_RUSTFLAGS or CARGO_TARGET_*_RUSTFLAGS
+# value REPLACES this list. Any such source added to this repo must start with
+# the same two elements (see dylints/platform_boundary/.cargo/config.toml).
+[build]
+rustflags = ["--cfg", "tokio_unstable"]
