@@ -1,4 +1,8 @@
 [target.'cfg(all())']
 # Dylint requires a toolchain-stamped copy of the cdylib. Its linker wrapper
 # creates that copy after delegating to the platform's real linker.
-rustflags = ["-C", "linker=dylint-link"]
+#
+# `--cfg tokio_unstable` leads the list (fleet rule RUST-042): a
+# `[target.*] rustflags` replaces the repo root's `[build] rustflags` instead
+# of merging with it, so the two elements are repeated here.
+rustflags = ["--cfg", "tokio_unstable", "-C", "linker=dylint-link"]
