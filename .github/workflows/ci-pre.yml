@@ -211,13 +211,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       # The pinned checkout runs on both GitHub and Bosn → act2.
       - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -293,13 +296,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       # The pinned checkout runs on both GitHub and Bosn → act2.
       - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -334,13 +340,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       # The pinned checkout runs on both GitHub and Bosn → act2.
       - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 

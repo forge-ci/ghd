@@ -94,14 +94,32 @@ libraries = [{ path = "dylints/platform_boundary" }]
 
 # Unified `soldr lint` manifest (RUST-034, GATE-020, forge-ci/ci.yml#775):
 # rustfmt check, Clippy, Dylint across all declared targets (`--cross-dylint`),
-# plus built-in Python lint (ruff + basedpyright).
+# plus built-in Python lint (ruff + pyrighter).
 [workspace.metadata.soldr.lint]
 steps = ["fmt", "clippy", "dylint", "python"]
+extra = [
+    [
+        "uv",
+        "run",
+        "--no-project",
+        "--with",
+        "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
+        "--with",
+        "pytest",
+        "--with",
+        "pyyaml",
+        "pyrighter",
+        "--threads",
+        "4",
+        "--baselinemode",
+        "lock",
+    ],
+]
 
 [workspace.metadata.soldr.lint.python]
 paths = ["agent-plugin", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"]
 ruff = { check = true, black = true, isort = true, version = "0.15.18" }
-basedpyright = { mode = "all", version = "1.40.2", with = ["pytest", "pyyaml"] }
+basedpyright = { mode = "off" }
 
 # Bridge until crates.io has the upstream fix for the yanked serde pin (kernal-api#709).
 [patch.crates-io]

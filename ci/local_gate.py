@@ -41,8 +41,29 @@ LINT_COMMANDS: tuple[tuple[str, ...], ...] = (
     ("soldr", "lint", "rust", "--check", "--cross-dylint"),
 )
 
+PYRIGHTER_WHEEL = (
+    "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/"
+    "pyrighter-0.3.0-py3-none-any.whl"
+)
+
 PY_STATIC_COMMANDS: tuple[tuple[str, ...], ...] = (
     ("soldr", "lint", "python", "--check"),
+    (  # ci-lint: allow GEN-039 soldr lint python skips pyrighter extra until forge-ci/soldr#5777
+        "uv",
+        "run",
+        "--no-project",
+        "--with",
+        PYRIGHTER_WHEEL,
+        "--with",
+        "pytest",
+        "--with",
+        "pyyaml",
+        "pyrighter",
+        "--threads",
+        "4",
+        "--baselinemode",
+        "lock",
+    ),
 )
 
 
