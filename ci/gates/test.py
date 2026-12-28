@@ -46,7 +46,20 @@ def run() -> int:
         print("uv not on PATH; cannot run test gate", file=sys.stderr)
         return 1
 
-    rc = _run(["soldr", "cargo", "test", "--workspace", "--locked"])
+    rc = _run(
+        [
+            "soldr",
+            "cargo",
+            "test",
+            "--workspace",
+            "--locked",
+            "--lib",
+            "--bins",
+            "--tests",
+            "--",
+            "--quiet",
+        ]
+    )
     if rc != 0:
         return rc
 

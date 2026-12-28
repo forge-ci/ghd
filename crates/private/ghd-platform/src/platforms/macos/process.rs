@@ -4,9 +4,11 @@ use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
-
 pub(crate) fn exit_status_code(status: ExitStatus) -> i32 {
-    status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(1)
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
 }
 
 #[cfg(test)]
@@ -25,7 +27,10 @@ pub(crate) fn bounded_exit_code(raw: i32) -> io::Result<i32> {
     match raw {
         0..=255 => Ok(raw),
         -127..=-1 => Ok(128 - raw),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid bounded Unix termination status")),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid bounded Unix termination status",
+        )),
     }
 }
 

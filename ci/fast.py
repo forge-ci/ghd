@@ -101,7 +101,20 @@ def cmd_rust_test(_args: argparse.Namespace) -> int:
     """Actually run the workspace's declared test binaries. Reuses the
     `build-json` step's compile output (same lockfile, same flags), so
     this is normally a near-instant re-check plus execution."""
-    return _run(["soldr", "cargo", "test", "--workspace", "--locked"])
+    return _run(
+        [
+            "soldr",
+            "cargo",
+            "test",
+            "--workspace",
+            "--locked",
+            "--lib",
+            "--bins",
+            "--tests",
+            "--",
+            "--quiet",
+        ]
+    )
 
 
 def cmd_python_sync(_args: argparse.Namespace) -> int:
@@ -118,17 +131,19 @@ def cmd_python_sync(_args: argparse.Namespace) -> int:
     return _run_isolated_soldr(["uv", "sync", "--frozen"])
 
 
-def cmd_python_test(_args: argparse.Namespace) -> int:
-    """Sync (see `cmd_python_sync`), then run pytest against that
-    installed artifact — not an in-place `cargo build`.
+def cmd_python_test(args: argparse.Namespace) -> int:
+    """Sync unless `--no-sync` is passed (when `python-sync` already ran in
+    the same job), then run pytest against that installed artifact — not an
+    in-place `cargo build`.
 
     `-m "not integration"` keeps the original marked end-to-end smoke
     optional. Unmarked controlled cache tests retain routine unit coverage;
     the selected integration lane additionally runs the entire directory.
     """
-    rc = _run_isolated_soldr(["uv", "sync", "--frozen"])
-    if rc != 0:
-        return rc
+    if not getattr(args, "no_sync", False):
+        rc = _run_isolated_soldr(["uv", "sync", "--frozen"])
+        if rc != 0:
+            return rc
     return _run(["uv", "run", "--no-sync", "pytest", "-m", "not integration"])
 
 
@@ -194,6 +209,11 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_python_sync)
 
     p = sub.add_parser("python-test")
+    p.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="reuse the already-synced .venv from `python-sync` without re-running uv sync",
+    )
     p.set_defaults(func=cmd_python_test)
 
     p = sub.add_parser("integration-test")

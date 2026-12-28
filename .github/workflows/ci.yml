@@ -115,7 +115,7 @@ jobs:
     name: cache-maint
     needs: [pool, precheck]
     if: needs.precheck.outputs.cache_save == 'true'
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -242,7 +242,7 @@ jobs:
     # false when any `needs:` entry is skipped, not just failed.
     # Tests/fast always run in CI (GATE-019): never skipped on client attestation.
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.fast_reused != 'true' && needs.reuse-decision.outputs.reuse != 'true' }}
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -371,7 +371,7 @@ jobs:
 
       - name: Run Python tests (unit suite, when selected)
         if: contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'unit')
-        run: python3 ci/fast.py python-test
+        run: python3 ci/fast.py python-test --no-sync
 
       - name: Integration suite (ci.toml [suites].integration, when selected)
         if: contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'integration')
@@ -424,7 +424,7 @@ jobs:
     needs: [pool, verify, precheck, cache-maint]
     # See `fast`'s identical condition comment above.
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.dylint_reused != 'true' && needs.verify.outputs.skip_dylint != 'true' }}
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -496,7 +496,7 @@ jobs:
     needs: [pool, precheck, cache-maint]
     # See `fast`'s identical condition comment above.
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.platform_lanes_todo_json != '[]' }}
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
       contents: read
@@ -1151,7 +1151,7 @@ jobs:
     name: perf
     needs: [pool, precheck, cache-maint]
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && contains(fromJSON(needs.precheck.outputs.suites_json), 'perf') }}
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -1219,7 +1219,7 @@ jobs:
     name: init
     needs: [pool, precheck, cache-maint]
     if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'init') }}
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 25
     permissions:
       contents: read
@@ -1275,7 +1275,7 @@ jobs:
     name: CI OK
     if: ${{ always() && github.event.action != 'closed' }}
     needs: [pool, verify, precheck, fast, dylint, platform-build, platform-run, init, release-verify, publish, perf, reuse-decision]
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
