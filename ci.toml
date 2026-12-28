@@ -2,7 +2,7 @@
 # Nothing here generates YAML: it bounds what the YAML may do and decides what each run selects.
 schema  = 3
 profile = "rust-pypi-app"
-linter  = "forge-ci/ci.yml@00a61a1a303d2338549968be917d744b8e2ad184"      # the exact ci-lint commit precheck runs
+linter  = "forge-ci/ci.yml@9b4a79f6e37f49f4ac8e4df126127e19fcaeb848"      # the exact ci-lint commit precheck runs
 
 # ── Platforms ────────────────────────────────────────────────────────────────
 # Every platform compiles on linux (Soldr cross) and executes on its own runner.
@@ -283,4 +283,4 @@ pypi = { auth = "oidc", environment = "pypi", mode = "mock" }
 
 # ── Exceptions: declared, reported on EVERY run, fail once expired ──────────
 # No active exceptions: `ci.sh` was replaced by `./ci.py` (forge-ci/ghd#15),
-# and `GEN-004` / `GATE-020` now pass natively via `soldr lint` + basedpyright + ruff.
+# and `GEN-004` / `GATE-020` now pass natively via `soldr lint` + pyrighter + ruff.

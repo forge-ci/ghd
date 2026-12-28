@@ -197,7 +197,7 @@ runs:
     - name: setup-soldr
       id: setup
       # Pin to forge-ci/setup-soldr v0 (soldr 0.9.70: built-in Python lint +
-      # basedpyright --with deps + Dell fast-paths).
+      # pyrighter --with deps + Dell fast-paths).
       uses: forge-ci/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d # v0 (soldr 0.9.70)
       with:
         # No `version:` input (zackees/ci.yml#18, RUST-013): float on

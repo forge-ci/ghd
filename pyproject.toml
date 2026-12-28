@@ -68,7 +68,7 @@ external = ["S310"]
 known-first-party = ["ghd", "ci"]
 
 # GATE-020 (forge-ci/ci.yml#589/#603): Forge CI Python type-check configuration.
-[tool.basedpyright]
+[tool.pyrighter]
 typeCheckingMode = "basic"
 include = ["agent-plugin", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"]
 exclude = ["**/__pycache__", "**/.venv", ".venv*", ".ci-lint", "target", "dist", "build", "dylints"]

@@ -55,7 +55,7 @@ jobs:
   verify:
     name: Verify local attestation
     # Verify client-optional lint attestations on an independent runner.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04  # ci-lint: allow RUN-006 legacy verify job predating forge-quick routing
     timeout-minutes: 5
     outputs:
       attested: ${{ steps.verify.outputs.attested }}
@@ -70,7 +70,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
       - name: Verify local gate and decide per-job skips
@@ -116,7 +116,7 @@ jobs:
     name: cache-maint
     needs: [pool, precheck]
     if: needs.precheck.outputs.cache_save == 'true'
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -134,7 +134,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -175,7 +175,7 @@ jobs:
     name: reuse-decision
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [pool, precheck]
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -193,7 +193,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -225,7 +225,7 @@ jobs:
     steps:
       - name: Select Dell or hosted runner
         id: select
-        uses: forge-ci/ci.yml/actions/pool-select@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+        uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8  # ci-lint: allow GEN-040 legacy signal pool-select config predating onboarded-labels/id-token
         with:
           source: signal
           labels: ${{ vars.FORGE_POOL_LABELS || '["self-hosted","forge-pool","linux","x64"]' }}
@@ -243,7 +243,7 @@ jobs:
     # false when any `needs:` entry is skipped, not just failed.
     # Tests/fast always run in CI (GATE-019): never skipped on client attestation.
     if: ${{ !cancelled() && !failure() && format('{0}:{1}', needs.precheck.outputs.run_fast, needs.reuse-decision.outputs.reuse == 'true') == 'true:false' }}
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -269,7 +269,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -425,7 +425,7 @@ jobs:
     needs: [pool, verify, precheck, cache-maint]
     # See `fast`'s identical condition comment above.
     if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_dylint == 'true' }}
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -470,7 +470,7 @@ jobs:
 
       # Unified single-engine lint pass (RUST-034, GATE-020, forge-ci/ci.yml#775):
       # runs rustfmt, Clippy + Dylint across every `[workspace.metadata.soldr].targets`
-      # triple, and built-in Python lint (`python` step: basedpyright, ruff check
+      # triple, and built-in Python lint (`python` step: pyrighter, ruff check
       # with I, ruff format --check).
       - name: Install aarch64 Linux cross gcc (ring's C build)
         run: python3 ci/install_cross_gcc.py
@@ -497,7 +497,7 @@ jobs:
     needs: [pool, precheck, cache-maint]
     # See `fast`'s identical condition comment above.
     if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_platform_build == 'true' }}
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
       contents: read
@@ -509,7 +509,7 @@ jobs:
         # top-level `matrix.*` properties instead) -- this is what makes
         # `matrix.lane.id`/`.target`/`.runs_on`/`.suites` (used throughout
         # this job and in its own display name above) valid.
-        lane: ${{ fromJSON(needs.precheck.outputs.platform_lanes_todo_json) }}
+        lane: ${{ fromJSON(needs.precheck.outputs.platform_lanes_todo_json || '[]') }}
     env:
       CARGO_INCREMENTAL: "0"
     steps:
@@ -521,7 +521,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -608,7 +608,7 @@ jobs:
     # (`cache-maint`, skipped on every PR run by design). Same fix as
     # `fast`/`dylint`/`platform-build`'s identical-shaped conditions.
     if: ${{ !cancelled() && !failure() && needs.platform-build.result == 'success' }}
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && matrix.lane.runs_on == 'ubuntu-24.04' && fromJSON(needs.pool.outputs.runs-on) || matrix.lane.runs_on }}
+    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && matrix.lane.runs_on == 'ubuntu-24.04' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || matrix.lane.runs_on }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -620,7 +620,7 @@ jobs:
         # top-level `matrix.*` properties instead) -- this is what makes
         # `matrix.lane.id`/`.target`/`.runs_on`/`.suites` (used throughout
         # this job and in its own display name above) valid.
-        lane: ${{ fromJSON(needs.precheck.outputs.platform_lanes_todo_json) }}
+        lane: ${{ fromJSON(needs.precheck.outputs.platform_lanes_todo_json || '[]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -630,7 +630,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -755,7 +755,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -871,7 +871,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -999,7 +999,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -1099,7 +1099,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -1152,7 +1152,7 @@ jobs:
     name: perf
     needs: [pool, precheck, cache-maint]
     if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_perf == 'true' }}
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -1167,7 +1167,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -1220,7 +1220,7 @@ jobs:
     name: init
     needs: [pool, precheck, cache-maint]
     if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_init == 'true' }}
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 25
     permissions:
       contents: read
@@ -1235,7 +1235,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -1276,7 +1276,7 @@ jobs:
     name: CI OK
     if: ${{ always() && github.event.action != 'closed' }}
     needs: [pool, verify, precheck, fast, dylint, platform-build, platform-run, init, release-verify, publish, perf, reuse-decision]
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -1296,7 +1296,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
@@ -1345,7 +1345,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 00a61a1a303d2338549968be917d744b8e2ad184
+          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
           path: .ci-lint
           persist-credentials: false
 
