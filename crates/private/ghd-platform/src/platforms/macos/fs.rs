@@ -1,12 +1,13 @@
 //! macOS state directory (`~/Library/Application Support`) and mode-0600
 //! atomic writes.
 
+use crate::platform::env::{self, PlatformEnvKey};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn state_base() -> io::Result<PathBuf> {
-    let home = std::env::var_os("HOME")
+    let home = env::get_os(PlatformEnvKey::Home)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
     Ok(PathBuf::from(home).join("Library/Application Support"))
 }

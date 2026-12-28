@@ -29,15 +29,21 @@ policy of its own lives here.
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import EnvKey, EnvSnapshot  # noqa: E402
 
 OUT = "reuse-check.json"
 
 
 def main() -> int:
-    digest = os.environ.get("FAST_DIGEST", "").strip()
+    digest = EnvSnapshot.capture().get_str(EnvKey.FAST_DIGEST).strip()
     if not digest:
         # The plan did not select a `fast` lane, so there is no proving job
         # to name and nothing this decision could ever justify skipping.

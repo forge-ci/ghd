@@ -1,13 +1,13 @@
 //! Windows state directory (`%LOCALAPPDATA%`). Files there inherit the
 //! profile by default; explicit owner/SYSTEM DACLs protect custom roots too.
 
+use crate::platform::env::{self, PlatformEnvKey};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn state_base() -> io::Result<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|d| !d.is_empty())
+    env::get_os_non_empty(PlatformEnvKey::LocalAppdata)
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not set"))
 }

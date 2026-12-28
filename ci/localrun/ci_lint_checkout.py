@@ -11,7 +11,6 @@ network cost at all.
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import tempfile
@@ -20,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import tomllib
+
+from ci._env import ChildEnv, EnvKey
 
 CI_LINT_REMOTE = "https://github.com/forge-ci/ci.yml.git"
 _LINTER_RE = re.compile(r"^([\w.-]+/[\w.-]+)@([0-9a-fA-F]{40})$")
@@ -68,8 +69,7 @@ class GitResult:
 
 
 def _run(cmd: list[str], *, cwd: Path) -> GitResult:
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    env = ChildEnv.inherit().set(EnvKey.GIT_TERMINAL_PROMPT, "0").build()
     with (
         tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stdout,
         tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stderr,

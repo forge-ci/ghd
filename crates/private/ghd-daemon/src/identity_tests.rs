@@ -4,6 +4,7 @@ use super::*;
 use ghd_core::identity::Identity;
 use kernal_api::async_engine;
 use kernal_api::http::{self, Method};
+use kernal_api::json;
 
 type TestServer = (u16, Arc<State>, async_engine::Task<io::Result<()>>);
 

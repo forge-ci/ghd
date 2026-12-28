@@ -4,8 +4,8 @@ use crate::{
     gh_reads, rest_reads,
     server::{Entry, State},
 };
-use ghd_core::{durable::Store, proto::GhReadResponse};
-use kernal_api::json::{self, Layout, Value};
+use ghd_core::{durable::Store, json_codec, proto::GhReadResponse};
+use kernal_api::json::Layout;
 use prost::Message;
 use std::{io, sync::Arc, time::Duration};
 
@@ -89,12 +89,8 @@ pub(crate) async fn restore_pr(state: &State, key: &str, epoch: u64) -> io::Resu
     let Some(body) = load(state, key, epoch).await? else {
         return Ok(None);
     };
-    let Value::Object(fields) = json::parse(&body.bytes).map_err(io::Error::other)? else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid persisted PR fields",
-        ));
-    };
+    let fields = json_codec::parse_object(&body.bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid persisted PR fields"))?;
     Ok(Some(Entry {
         etag: Some(body.etag),
         ttl: Duration::from_millis(body.ttl_ms),
@@ -110,8 +106,7 @@ pub(crate) async fn save_pr(state: &State, key: &str, epoch: u64, entry: &Entry)
     let Some(etag) = &entry.etag else {
         return forget(state, key, epoch).await;
     };
-    let bytes = json::encode(&Value::Object(entry.fields.clone()), Layout::Compact)
-        .map_err(io::Error::other)?;
+    let bytes = json_codec::encode_map(entry.fields.clone(), Layout::Compact)?;
     save(
         state,
         key,

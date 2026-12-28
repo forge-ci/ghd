@@ -3,6 +3,7 @@
 //! Tokens stay in memory and the child environment. Only a domain-separated
 //! cryptographic digest enters paths or the loopback identity header.
 
+use crate::env::{self, CommandEnvExt, EnvKey};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,43 +39,39 @@ pub fn hostname(value: &str) -> io::Result<String> {
 
 impl Identity {
     pub fn resolve(host: Option<&str>) -> io::Result<Self> {
-        Self::resolve_with(
-            host,
-            |name| std::env::var(name).ok(),
-            |host| {
-                let output = crate::compat::command()?
-                    .args(["auth", "token", "--hostname", host])
-                    .output()?;
-                if !output.status.success() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "no GitHub credential for selected host",
-                    ));
-                }
-                String::from_utf8(output.stdout).map_err(|_| invalid("credential is not UTF-8"))
-            },
-        )
+        Self::resolve_with(host, env::get_opt, |host| {
+            let output = crate::compat::command()?
+                .args(["auth", "token", "--hostname", host])
+                .output()?;
+            if !output.status.success() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "no GitHub credential for selected host",
+                ));
+            }
+            String::from_utf8(output.stdout).map_err(|_| invalid("credential is not UTF-8"))
+        })
     }
 
     fn resolve_with(
         selected: Option<&str>,
-        env: impl Fn(&str) -> Option<String>,
+        env: impl Fn(EnvKey) -> Option<String>,
         fallback: impl FnOnce(&str) -> io::Result<String>,
     ) -> io::Result<Self> {
         let host = hostname(
             selected
-                .or(env("GH_HOST").as_deref())
+                .or(env(EnvKey::GhHost).as_deref())
                 .unwrap_or("github.com"),
         )?;
         let public = host == "github.com" || host.ends_with(".ghe.com");
-        let names = if public {
-            ["GH_TOKEN", "GITHUB_TOKEN"]
+        let keys = if public {
+            [EnvKey::GhToken, EnvKey::GithubToken]
         } else {
-            ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]
+            [EnvKey::GhEnterpriseToken, EnvKey::GithubEnterpriseToken]
         };
-        let token = match names
+        let token = match keys
             .into_iter()
-            .find_map(|name| env(name).filter(|v| !v.is_empty()))
+            .find_map(|key| env(key).filter(|v| !v.is_empty()))
         {
             Some(token) => token,
             None => fallback(&host)?.trim().to_string(),
@@ -117,9 +114,9 @@ impl Identity {
     /// Pin the resolved credential when starting a daemon, even if gh's
     /// stored active account rotates between lookup and child execution.
     pub fn configure_child(&self, command: &mut Command) {
-        command.env("GH_HOST", &self.host);
-        command.env("GH_TOKEN", &self.token);
-        command.env("GH_ENTERPRISE_TOKEN", &self.token);
+        command.env_key(EnvKey::GhHost, &self.host);
+        command.env_key(EnvKey::GhToken, &self.token);
+        command.env_key(EnvKey::GhEnterpriseToken, &self.token);
     }
 
     pub fn api_base(&self) -> String {
@@ -198,7 +195,7 @@ mod tests {
             |key| {
                 values
                     .iter()
-                    .find(|(name, _)| *name == key)
+                    .find(|(name, _)| *name == key.name())
                     .map(|(_, v)| (*v).into())
             },
             |_| Err(invalid("no fallback")),

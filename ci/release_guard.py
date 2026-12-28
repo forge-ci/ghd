@@ -21,11 +21,29 @@ cibuildwheel/pip/pipx/twine/curl/wget, not git).
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
+from enum import Enum
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import EnvKey, EnvSnapshot  # noqa: E402
 
 _HEX_DIGITS = set("0123456789abcdefABCDEF")
+
+
+class GuardEvent(Enum):
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    OTHER = "other"
+
+    @classmethod
+    def parse(cls, value: str) -> GuardEvent:
+        return (
+            cls.WORKFLOW_DISPATCH if value == cls.WORKFLOW_DISPATCH.value else cls.OTHER
+        )
 
 
 def _is_40_hex(value: str) -> bool:
@@ -37,11 +55,12 @@ def _git(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def main() -> int:
-    event_name = os.environ.get("RELEASE_GUARD_EVENT", "")
-    dispatch_sha = os.environ.get("RELEASE_GUARD_SHA", "")
-    main_ref = os.environ.get("RELEASE_GUARD_MAIN_REF", "origin/main")
+    snap = EnvSnapshot.capture()
+    event_name = snap.get_str(EnvKey.RELEASE_GUARD_EVENT)
+    dispatch_sha = snap.get_str(EnvKey.RELEASE_GUARD_SHA)
+    main_ref = snap.get_str(EnvKey.RELEASE_GUARD_MAIN_REF, "origin/main")
 
-    if event_name != "workflow_dispatch":
+    if GuardEvent.parse(event_name) is not GuardEvent.WORKFLOW_DISPATCH:
         print(
             f"release_guard: event={event_name!r} (not workflow_dispatch) "
             "-- no inputs.sha to pin against, guard is a no-op"

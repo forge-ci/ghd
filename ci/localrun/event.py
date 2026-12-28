@@ -8,11 +8,11 @@ a local run can never select a lane the real plan wouldn't.
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
 
+from ci._env import ChildEnv, EnvKey
 from ci.localrun.ci_lint_checkout import CheckoutResult
 
 
@@ -43,8 +43,7 @@ def write_act_event(
         "--act",
         str(out_path),
     ]
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(checkout.path)
+    env = ChildEnv.inherit().set(EnvKey.PYTHONPATH, str(checkout.path)).build()
     result = subprocess.run(
         cmd,
         cwd=str(repo_root),

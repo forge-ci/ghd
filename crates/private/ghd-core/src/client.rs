@@ -9,6 +9,7 @@
 //! client starts its own on the protocol's own endpoint instead (#31).
 
 use crate::endpoint::{self, Endpoint};
+use crate::env::{self, EnvKey};
 use crate::{identity::Identity, platform};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -115,7 +116,7 @@ fn send_existing_with_timeout(
 }
 
 pub fn caller_key() -> io::Result<String> {
-    let value = match std::env::var("GHD_CALLER_ID") {
+    let value = match env::get(EnvKey::GhdCallerId) {
         Ok(value) if value.len() <= 256 => value.into_bytes(),
         Err(std::env::VarError::NotPresent) => std::env::current_dir()?
             .as_os_str()
@@ -237,7 +238,7 @@ fn healthy(identity: &Identity) -> Option<Endpoint> {
 /// The `ghd` executable that runs the daemon: `$GHD_EXE`, this process when
 /// it is `ghd` itself, else `ghd` on PATH (the Python binding's case).
 fn daemon_exe() -> io::Result<PathBuf> {
-    if let Some(exe) = std::env::var_os("GHD_EXE").filter(|e| !e.is_empty()) {
+    if let Some(exe) = env::get_os_non_empty(EnvKey::GhdExe) {
         return Ok(PathBuf::from(exe));
     }
     let current = std::env::current_exe()?;
@@ -245,7 +246,7 @@ fn daemon_exe() -> io::Result<PathBuf> {
         return Ok(current);
     }
     let name = format!("ghd{}", platform::host::exe_suffix());
-    std::env::var_os("PATH")
+    env::get_os(EnvKey::Path)
         .into_iter()
         .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .map(|dir| dir.join(&name))
@@ -300,10 +301,8 @@ impl std::fmt::Display for NoGitHubAuth {
 impl std::error::Error for NoGitHubAuth {}
 
 pub fn github_token() -> io::Result<String> {
-    for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = std::env::var(var)
-            && !token.is_empty()
-        {
+    for key in [EnvKey::GhToken, EnvKey::GithubToken] {
+        if let Some(token) = env::get_non_empty(key) {
             return Ok(token);
         }
     }
@@ -334,7 +333,7 @@ mod tests {
 
     #[test]
     fn dispatched_reply_child() {
-        if std::env::var_os("GHD_REPLY_TEST").is_none() {
+        if !env::is_set(EnvKey::GhdReplyTest) {
             return;
         }
         let error = call_host(None, "POST", "/v1/graphql", b"fixture-dispatch-body")
@@ -390,17 +389,18 @@ mod tests {
             assert!(received.starts_with(b"POST /v1/graphql"));
             // The operation was dispatched, but its reply is lost.
         });
+        use crate::env::CommandEnvExt;
         let output = Command::new(std::env::current_exe().expect("test executable"))
             .args([
                 "--exact",
                 "client::tests::dispatched_reply_child",
                 "--nocapture",
             ])
-            .env("GHD_REPLY_TEST", "1")
-            .env("GHD_STATE_DIR", &root)
-            .env("GH_HOST", "github.com")
-            .env("GH_TOKEN", "fixture-reply-token")
-            .env("GHD_EXE", root.join("must-not-be-started"))
+            .env_key(EnvKey::GhdReplyTest, "1")
+            .env_key(EnvKey::GhdStateDir, &root)
+            .env_key(EnvKey::GhHost, "github.com")
+            .env_key(EnvKey::GhToken, "fixture-reply-token")
+            .env_key(EnvKey::GhdExe, root.join("must-not-be-started"))
             .output()
             .expect("child");
         let server_result = server.join();

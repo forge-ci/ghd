@@ -16,12 +16,17 @@ checkout's own root.
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import isolated_soldr_env  # noqa: E402
 
 
 def _run(cmd: list[str], *, cwd: Path) -> int:
@@ -34,9 +39,7 @@ def _run_isolated_soldr(cmd: list[str], *, cwd: Path) -> int:
     517 build resolves its OWN `soldr` (the instantiated tree's own
     `pyproject.toml` `requires = ["soldr>=0.9.26"]`), which must not
     contend with the outer job's own soldr broker."""
-    env = {
-        k: v for k, v in os.environ.items() if not k.startswith(("SOLDR_", "ZCCACHE_"))
-    }
+    env = isolated_soldr_env()
     print(f"+ {' '.join(cmd)}  (cwd={cwd}, SOLDR_*/ZCCACHE_* stripped)", flush=True)
     return subprocess.run(cmd, cwd=cwd, env=env, check=False).returncode
 

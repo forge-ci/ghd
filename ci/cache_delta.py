@@ -46,6 +46,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import EnvKey, EnvSnapshot  # noqa: E402
+
 CI_LINT_MODULE = ["python3", "-m", "ci_lint"]
 PACK_COUNT_RE = re.compile(r"packed (\d+) file\(s\)")
 
@@ -63,18 +68,18 @@ def _run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[s
 
 
 def _github_output(pairs: dict[str, str]) -> None:
-    gh_out = os.environ.get("GITHUB_OUTPUT")
-    if not gh_out:
+    gh_out = EnvSnapshot.capture().get_path(EnvKey.GITHUB_OUTPUT)
+    if gh_out is None:
         for k, v in pairs.items():
             print(f"(no GITHUB_OUTPUT set) {k}={v}")
         return
-    with open(gh_out, "a", encoding="utf-8") as fh:
+    with gh_out.open("a", encoding="utf-8") as fh:
         for k, v in pairs.items():
             fh.write(f"{k}={v}\n")
 
 
 def _short_sha() -> str:
-    sha = os.environ.get("GITHUB_SHA", "")
+    sha = EnvSnapshot.capture().get_str(EnvKey.GITHUB_SHA)
     if len(sha) >= 8:
         return sha[:8]
     proc = subprocess.run(

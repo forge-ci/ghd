@@ -22,7 +22,6 @@ typo class of regressions.
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
@@ -47,8 +46,10 @@ ACTION = ROOT / "action.yml"
 # import re-uses the second one instead of calling `sys.platform` inline
 # — importing it never needs the `_native` extension to be built (see
 # that module's docstring).
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 # pylint: disable-next=wrong-import-position
+from ci._env import EnvKey, EnvSnapshot  # noqa: E402
 from ghd.platforms import cli_binary_name  # noqa: E402
 
 BINARY_NAME = cli_binary_name()
@@ -73,10 +74,10 @@ def _binary_path() -> Path | None:
     """
     candidates: list[Path] = []
 
-    cargo_target = os.environ.get("CARGO_TARGET_DIR")
-    if cargo_target:
-        candidates.append(Path(cargo_target) / "release" / BINARY_NAME)
-        candidates.append(Path(cargo_target) / "debug" / BINARY_NAME)
+    cargo_target = EnvSnapshot.capture().get_path(EnvKey.CARGO_TARGET_DIR)
+    if cargo_target is not None:
+        candidates.append(cargo_target / "release" / BINARY_NAME)
+        candidates.append(cargo_target / "debug" / BINARY_NAME)
 
     candidates.append(ROOT / "target" / "release" / BINARY_NAME)
     candidates.append(ROOT / "target" / "debug" / BINARY_NAME)

@@ -11,10 +11,15 @@ calling a Python script.
 
 from __future__ import annotations
 
-import os
 import shutil
 import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import EnvKey, EnvSnapshot  # noqa: E402
 
 
 def main() -> int:
@@ -27,14 +32,15 @@ def main() -> int:
         return 1
 
     binary_path = str(Path(binary).resolve())
-    github_output = os.environ.get("GITHUB_OUTPUT")
-    github_path = os.environ.get("GITHUB_PATH")
+    snap = EnvSnapshot.capture()
+    github_output = snap.get_path(EnvKey.GITHUB_OUTPUT)
+    github_path = snap.get_path(EnvKey.GITHUB_PATH)
 
-    if github_output:
-        with open(github_output, "a", encoding="utf-8") as fh:
+    if github_output is not None:
+        with github_output.open("a", encoding="utf-8") as fh:
             fh.write(f"binary-path={binary_path}\n")
-    if github_path:
-        with open(github_path, "a", encoding="utf-8") as fh:
+    if github_path is not None:
+        with github_path.open("a", encoding="utf-8") as fh:
             fh.write(f"{Path(binary_path).parent}\n")
 
     print(f"ghd resolved at {binary_path}")

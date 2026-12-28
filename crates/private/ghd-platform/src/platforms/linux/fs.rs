@@ -1,15 +1,16 @@
 //! Linux state directory (`$XDG_STATE_HOME` or `~/.local/state`) and
 //! mode-0600 atomic writes.
 
+use crate::platform::env::{self, PlatformEnvKey};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn state_base() -> io::Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
+    if let Some(dir) = env::get_os_non_empty(PlatformEnvKey::XdgStateHome) {
         return Ok(PathBuf::from(dir));
     }
-    let home = std::env::var_os("HOME")
+    let home = env::get_os(PlatformEnvKey::Home)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
     Ok(PathBuf::from(home).join(".local/state"))
 }

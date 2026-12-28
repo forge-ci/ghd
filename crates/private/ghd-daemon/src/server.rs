@@ -13,10 +13,11 @@ use crate::upstream::{Fields, Upstream};
 use crate::watch::Watches;
 use ghd_core::endpoint::{self, Endpoint};
 use ghd_core::fields;
+use ghd_core::json_codec::{self, ObjectWriter, ToJsonValue};
 use ghd_core::proto::{GraphqlRequest, GraphqlResponse, PrViewRequest, PrViewResponse};
 use kernal_api::async_engine::{Mutex, RuntimeBuilder};
 use kernal_api::http_server::{self, Request, Response, Server};
-use kernal_api::json::{self, Layout, Value};
+use kernal_api::json::{Layout, Value};
 use kernal_api::random::SecureRandom;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -402,7 +403,7 @@ pub(crate) async fn pr_view(state: &State, body: &[u8]) -> Response {
             } else {
                 Layout::Pretty
             };
-            match json::encode(&Value::Object(doc), layout) {
+            match json_codec::encode_map(doc, layout) {
                 Ok(json) => reply(
                     200,
                     &PrViewResponse {
@@ -427,7 +428,7 @@ async fn retain_pr(
     persist: bool,
 ) -> io::Result<()> {
     let weight = entry.as_ref().map_or(0, |entry| {
-        json::encode(&Value::Object(entry.fields.clone()), Layout::Compact)
+        json_codec::encode_map(entry.fields.clone(), Layout::Compact)
             .map_or(usize::MAX, |bytes| bytes.len().saturating_mul(64))
             .saturating_add(entry.etag.as_ref().map_or(0, String::len))
     });
@@ -681,59 +682,93 @@ pub(crate) async fn graphql(state: &State, body: &[u8]) -> Response {
     }
 }
 
+struct DaemonStats {
+    uptime_secs: u64,
+    waits_degraded: u64,
+    cache_entries: u64,
+    cache_charged_bytes: u64,
+    ledger: crate::ledger::LedgerSummary,
+    reads: u64,
+    served_fresh: u64,
+    sentinel_304_free: u64,
+    sentinel_200: u64,
+    graphql_queries: u64,
+    graphql_prs_fetched: u64,
+    graphql_points_spent: u64,
+    api_graphql_upstream: u64,
+    api_graphql_served_fresh: u64,
+    graphql_remaining: i64,
+    core_remaining: i64,
+    governor: crate::governance::GovernorStats,
+    rest: crate::rest_reads::RestStats,
+}
+
+impl ToJsonValue for DaemonStats {
+    fn to_json_value(&self) -> Value {
+        let writer = ObjectWriter::new()
+            .field_u64("uptime_secs", self.uptime_secs)
+            .field_u64("waits_degraded", self.waits_degraded)
+            .field_u64("cache_entries", self.cache_entries)
+            .field_u64("cache_charged_bytes", self.cache_charged_bytes)
+            .field_struct("ledger", &self.ledger)
+            .field_u64("reads", self.reads)
+            .field_u64("served_fresh", self.served_fresh)
+            .field_u64("sentinel_304_free", self.sentinel_304_free)
+            .field_u64("sentinel_200", self.sentinel_200)
+            .field_u64("graphql_queries", self.graphql_queries)
+            .field_u64("graphql_prs_fetched", self.graphql_prs_fetched)
+            .field_u64("graphql_points_spent", self.graphql_points_spent)
+            .field_u64("api_graphql_upstream", self.api_graphql_upstream)
+            .field_u64("api_graphql_served_fresh", self.api_graphql_served_fresh)
+            .field_i64("graphql_remaining", self.graphql_remaining)
+            .field_i64("core_remaining", self.core_remaining)
+            .field_struct("governor", &self.governor);
+        self.rest.write_fields(writer).finish()
+    }
+}
+
 #[expect(
     deprecated,
     reason = "stats reads retained cache counters briefly under the in-memory lock"
 )]
 async fn stats(state: &State) -> Response {
     let c = &state.upstream.counters;
-    let n = |v: &AtomicU64| Value::Unsigned(v.load(Ordering::Relaxed));
-    let mut doc = BTreeMap::new();
-    doc.insert(
-        "uptime_secs".into(),
-        Value::Unsigned(state.started.elapsed().as_secs()),
-    );
-    doc.insert(
-        "waits_degraded".into(),
-        Value::Unsigned(state.watches.degraded()),
-    );
+    let load = |v: &AtomicU64| v.load(Ordering::Relaxed);
     let (entries, bytes) = state.retained.lock().await.usage();
-    doc.insert("cache_entries".into(), Value::Unsigned(entries as u64));
-    doc.insert("cache_charged_bytes".into(), Value::Unsigned(bytes as u64));
     let evictions = state.retained.lock().await.evictions();
-    match state.ledger.summary(evictions) {
-        Ok(summary) => {
-            doc.insert("ledger".into(), summary);
-        }
+    let ledger = match state.ledger.summary(evictions) {
+        Ok(summary) => summary,
         Err(error) => return text(500, &error.to_string()),
-    }
-    doc.insert("reads".into(), n(&state.reads));
-    doc.insert("served_fresh".into(), n(&state.fresh));
-    doc.insert("sentinel_304_free".into(), n(&c.sentinel_304));
-    doc.insert("sentinel_200".into(), n(&c.sentinel_200));
-    doc.insert("graphql_queries".into(), n(&c.graphql_queries));
-    doc.insert("graphql_prs_fetched".into(), n(&c.graphql_prs));
-    doc.insert("graphql_points_spent".into(), n(&c.graphql_cost));
-    doc.insert("api_graphql_upstream".into(), n(&c.graphql_passthrough));
-    doc.insert("api_graphql_served_fresh".into(), n(&state.graphql_fresh));
-    doc.insert(
-        "graphql_remaining".into(),
-        Value::Signed(c.graphql_remaining.load(Ordering::Relaxed)),
-    );
-    doc.insert(
-        "core_remaining".into(),
-        Value::Signed(c.core_remaining.load(Ordering::Relaxed)),
-    );
-    match state.control.stats() {
-        Ok(value) => {
-            doc.insert("governor".into(), value);
-        }
+    };
+    let governor = match state.control.stats() {
+        Ok(value) => value,
         Err(error) => return text(500, &error.to_string()),
-    }
-    if let Err(error) = state.rest_counters.add_stats(&mut doc) {
-        return text(500, &error.to_string());
-    }
-    match json::encode(&Value::Object(doc), Layout::Pretty) {
+    };
+    let rest = match state.rest_counters.snapshot() {
+        Ok(value) => value,
+        Err(error) => return text(500, &error.to_string()),
+    };
+    let doc = DaemonStats {
+        uptime_secs: state.started.elapsed().as_secs(),
+        waits_degraded: state.watches.degraded(),
+        cache_entries: entries as u64,
+        cache_charged_bytes: bytes as u64,
+        ledger,
+        reads: load(&state.reads),
+        served_fresh: load(&state.fresh),
+        sentinel_304_free: load(&c.sentinel_304),
+        sentinel_200: load(&c.sentinel_200),
+        graphql_queries: load(&c.graphql_queries),
+        graphql_prs_fetched: load(&c.graphql_prs),
+        graphql_points_spent: load(&c.graphql_cost),
+        api_graphql_upstream: load(&c.graphql_passthrough),
+        api_graphql_served_fresh: load(&state.graphql_fresh),
+        graphql_remaining: c.graphql_remaining.load(Ordering::Relaxed),
+        core_remaining: c.core_remaining.load(Ordering::Relaxed),
+        governor,
+        rest,
+    };
+    match json_codec::encode_struct(&doc, Layout::Pretty) {
         Ok(body) => Response::new(200, body)
             .and_then(|r| r.with_header("content-type", "application/json"))
             .unwrap_or_default(),

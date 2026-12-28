@@ -26,6 +26,7 @@
 //! exactly like `env!`'s compile error would, for anyone who actually
 //! runs this test outside `cargo test`/`cargo nextest run`.
 
+use ghd::env::{self, CommandEnvExt, EnvKey};
 use std::process::Command;
 
 // `allow-expect-in-tests` (clippy.toml) only covers `#[test]`-annotated
@@ -37,7 +38,7 @@ use std::process::Command;
 // scoped allow is correct here rather than restructuring to `?`.
 #[allow(clippy::expect_used)]
 fn run(args: &[&str]) -> std::process::Output {
-    let bin = std::env::var("CARGO_BIN_EXE_ghd")
+    let bin = env::get(EnvKey::CargoBinExeGhd)
         .expect("CARGO_BIN_EXE_ghd not set -- run via `cargo test`, not `cargo check`");
     Command::new(bin)
         .args(args)
@@ -99,7 +100,7 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
-    let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("installed test binary");
+    let bin = env::get(EnvKey::CargoBinExeGhd).expect("installed test binary");
     let root = std::env::temp_dir().join(format!("ghd-cli-wait-test-{}", std::process::id()));
     std::fs::create_dir(&root).expect("test state root");
     let identity = ghd::identity::Identity::from_token("github.com", "mock-wait-token".into())
@@ -179,9 +180,9 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
             .expect("mock response");
         });
         let output = Command::new(&bin)
-            .env("GHD_STATE_DIR", &root)
-            .env("GH_HOST", "github.com")
-            .env("GH_TOKEN", "mock-wait-token")
+            .env_key(EnvKey::GhdStateDir, &root)
+            .env_key(EnvKey::GhHost, "github.com")
+            .env_key(EnvKey::GhToken, "mock-wait-token")
             .args(args)
             .output()
             .expect("run wait");
@@ -194,18 +195,18 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
 
 #[test]
 fn a_cold_wait_without_github_credentials_exits_with_a_json_reason() {
-    let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("test binary");
+    let bin = env::get(EnvKey::CargoBinExeGhd).expect("test binary");
     let root = std::env::temp_dir().join(format!("ghd-cli-no-auth-{}", std::process::id()));
     std::fs::create_dir(&root).expect("isolated state");
     let output = Command::new(bin)
-        .env("GHD_STATE_DIR", &root)
-        .env("PATH", &root)
-        .env_remove("GHD_GH_PATH")
-        .env_remove("GHD_REAL_GH")
-        .env_remove("GHD_MANAGED_GH_DIR")
-        .env_remove("GH_HOST")
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
+        .env_key(EnvKey::GhdStateDir, &root)
+        .env_key(EnvKey::Path, &root)
+        .env_remove_key(EnvKey::GhdGhPath)
+        .env_remove_key(EnvKey::GhdRealGh)
+        .env_remove_key(EnvKey::GhdManagedGhDir)
+        .env_remove_key(EnvKey::GhHost)
+        .env_remove_key(EnvKey::GhToken)
+        .env_remove_key(EnvKey::GithubToken)
         .args(["pr-wait", "owner/repo#7", "--timeout", "30"])
         .output()
         .expect("run wait");
@@ -233,7 +234,7 @@ mod passthrough_tests {
 
     #[test]
     fn passthrough_fixture() {
-        if std::env::var_os("GHD_FIXTURE").is_none() {
+        if !env::is_set(EnvKey::GhdFixture) {
             return;
         }
         use std::io::Read;
@@ -254,18 +255,18 @@ mod passthrough_tests {
             std::env::temp_dir().join(format!("ghd-local-command-test-{}", std::process::id()));
         assert!(!root.exists());
         let _cleanup = FixtureState(root.clone());
-        let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("binary");
+        let bin = env::get(EnvKey::CargoBinExeGhd).expect("binary");
         let fixture = std::env::current_exe().expect("fixture executable");
         for args in [["auth", "status"], ["config", "list"]] {
             let output = Command::new(&bin)
                 .arg("gh")
                 .args(args)
-                .env("GHD_GH_PATH", &fixture)
-                .env("GHD_STATE_DIR", &root)
-                .env_remove("GH_TOKEN")
-                .env_remove("GITHUB_TOKEN")
-                .env_remove("GH_ENTERPRISE_TOKEN")
-                .env_remove("GITHUB_ENTERPRISE_TOKEN")
+                .env_key(EnvKey::GhdGhPath, &fixture)
+                .env_key(EnvKey::GhdStateDir, &root)
+                .env_remove_key(EnvKey::GhToken)
+                .env_remove_key(EnvKey::GithubToken)
+                .env_remove_key(EnvKey::GhEnterpriseToken)
+                .env_remove_key(EnvKey::GithubEnterpriseToken)
                 .output()
                 .expect("local passthrough");
             assert!(
@@ -290,7 +291,7 @@ mod passthrough_tests {
             std::env::temp_dir().join(format!("ghd-passthrough-test-{}", std::process::id()));
         assert!(!root.exists(), "test owns a fresh directory");
         let _cleanup = FixtureState(root.clone());
-        let bin = std::env::var("CARGO_BIN_EXE_ghd").expect("binary");
+        let bin = env::get(EnvKey::CargoBinExeGhd).expect("binary");
         let fixture = std::env::current_exe().expect("fixture executable");
         let mut child = Command::new(bin)
             .args([
@@ -305,9 +306,9 @@ mod passthrough_tests {
                 "{{ .title }}",
                 "@-",
             ])
-            .env("GHD_GH_PATH", fixture)
-            .env("GHD_FIXTURE", "1")
-            .env("GHD_STATE_DIR", &root)
+            .env_key(EnvKey::GhdGhPath, fixture)
+            .env_key(EnvKey::GhdFixture, "1")
+            .env_key(EnvKey::GhdStateDir, &root)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

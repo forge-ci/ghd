@@ -10,7 +10,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ci.auto_release import decide  # pylint: disable=wrong-import-position
+from ci.auto_release import (  # pylint: disable=wrong-import-position
+    JobConclusion,
+    ReleaseAction,
+    WorkflowJobSummary,
+    WorkflowRunSummary,
+    decide,
+)
 
 SHA = "a" * 40
 MAIN = "refs/heads/main"
@@ -42,8 +48,12 @@ def green_run(
     verify="success",
 ):
     return lambda run_id: (
-        {"path": path, "event": event, "display_title": title},
-        [{"name": "release-verify", "conclusion": verify}],
+        WorkflowRunSummary(path=path, event=event, display_title=title),
+        [
+            WorkflowJobSummary(
+                name="release-verify", conclusion=JobConclusion.parse(verify)
+            )
+        ],
     )
 
 
@@ -62,21 +72,21 @@ def run(*, event="push", ref=MAIN, show, released=(), fetch_run=None, run_id="42
 
 def test_version_bump_push_is_a_candidate() -> None:
     d = run(show=repo("0.2.0", "0.1.0"))
-    assert (d.action, d.tag, d.sha) == ("candidate", "v0.2.0", SHA)
+    assert (d.action, d.tag, d.sha) == (ReleaseAction.CANDIDATE, "v0.2.0", SHA)
 
 
 def test_push_without_a_bump_does_nothing() -> None:
-    assert run(show=repo("0.1.0", "0.1.0")).action == "none"
+    assert run(show=repo("0.1.0", "0.1.0")).action is ReleaseAction.NONE
 
 
 def test_handoff_from_a_green_release_run_publishes() -> None:
     d = run(event="workflow_dispatch", show=repo("0.2.0", "0.1.0"))
-    assert (d.action, d.tag, d.run_id) == ("publish", "v0.2.0", "42")
+    assert (d.action, d.tag, d.run_id) == (ReleaseAction.PUBLISH, "v0.2.0", "42")
 
 
 def test_already_released_tag_is_never_republished() -> None:
     d = run(event="workflow_dispatch", show=repo("0.2.0", "0.1.0"), released={"v0.2.0"})
-    assert d.action == "none"
+    assert d.action is ReleaseAction.NONE
 
 
 @pytest.mark.parametrize(
@@ -96,15 +106,18 @@ def test_publish_refuses_a_run_that_did_not_verify_this_sha(
 
 
 def test_non_main_ref_never_releases() -> None:
-    assert run(ref="refs/heads/feature", show=repo("0.2.0", "0.1.0")).action == "none"
+    assert (
+        run(ref="refs/heads/feature", show=repo("0.2.0", "0.1.0")).action
+        is ReleaseAction.NONE
+    )
 
 
 def test_name_reservation_is_never_released() -> None:
-    assert run(show=repo("0.0.0", "0.0.0")).action == "none"
+    assert run(show=repo("0.0.0", "0.0.0")).action is ReleaseAction.NONE
 
 
 def test_initial_commit_is_not_a_bump() -> None:
-    assert run(show=repo("0.1.0", None)).action == "none"
+    assert run(show=repo("0.1.0", None)).action is ReleaseAction.NONE
 
 
 def test_pyproject_version_drift_fails_closed() -> None:

@@ -36,20 +36,34 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
+import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import ChildEnv, EnvKey, EnvSnapshot  # noqa: E402
 
 # The one platform id whose target the `ubuntu-24.04` runner natively
 # compiles for; every other declared platform is a cross check-only pass.
 # Keep in sync with ci.toml's `linux-x64` entry.
 HOST_PLATFORM_ID = "linux-x64"
+
+
+class DylintShape(Enum):
+    SEQUENTIAL = "sequential"
+    MULTI_TARGET = "multi-target"
+
+    @classmethod
+    def parse(cls, value: str) -> DylintShape:
+        return cls.MULTI_TARGET if value == cls.MULTI_TARGET.value else cls.SEQUENTIAL
 
 
 @dataclass(frozen=True)
@@ -67,20 +81,27 @@ class DylintPassResult:
     and the D1-D8 evidence table. Typed per AGENTS.md's benchmark-data rule
     (no raw dicts for measurement records)."""
 
-    shape: str
+    shape: DylintShape
     targets: tuple[str, ...]
     command: tuple[str, ...]
     seconds: float
     returncode: int
 
-    def to_json_dict(self) -> dict[str, object]:
-        return {
-            "shape": self.shape,
-            "targets": list(self.targets),
-            "command": list(self.command),
-            "seconds": round(self.seconds, 3),
-            "returncode": self.returncode,
-        }
+
+def _encode_results(results: list[DylintPassResult]) -> str:
+    return json.dumps(
+        [
+            {
+                "shape": r.shape.value,
+                "targets": list(r.targets),
+                "command": list(r.command),
+                "seconds": round(r.seconds, 3),
+                "returncode": r.returncode,
+            }
+            for r in results
+        ],
+        indent=2,
+    )
 
 
 def _load_platforms(repo: Path) -> list[DylintTarget]:
@@ -109,25 +130,11 @@ def _load_platforms(repo: Path) -> list[DylintTarget]:
     return out
 
 
-def _dylint_env() -> dict[str, str]:
-    """Every `soldr dylint ...` invocation (prepare or check) must run
-    with `RUSTUP_TOOLCHAIN` unset, mirroring zackees/clud's working
-    `_dylint.yml` (`env -u RUSTUP_TOOLCHAIN soldr dylint ...`). setup-soldr's
-    `dylint: true` mode exports `RUSTUP_TOOLCHAIN` for the workspace's own
-    stable channel; left set, it overrides the nightly `soldr dylint`
-    itself resolves for the driver, and the nested build/check fails to
-    find a repo-pinned toolchain in its own isolated temp directory. A
-    one-line `run:` step can't chain `env -u ... &&`, so the unset happens
-    here instead."""
-    env = dict(os.environ)
-    env.pop("RUSTUP_TOOLCHAIN", None)
-    return env
-
-
 def _run(cmd: list[str]) -> tuple[int, float]:
     print(f"+ {' '.join(cmd)}", flush=True)
     start = time.monotonic()
-    proc = subprocess.run(cmd, cwd=ROOT, env=_dylint_env(), check=False)
+    env = ChildEnv.inherit().remove(EnvKey.RUSTUP_TOOLCHAIN).build()
+    proc = subprocess.run(cmd, cwd=ROOT, env=env, check=False)
     return proc.returncode, time.monotonic() - start
 
 
@@ -150,7 +157,9 @@ def _run_sequential(
     host_cmd = _check_cmd(None)
     rc, seconds = _run(host_cmd)
     results.append(
-        DylintPassResult("sequential", (host.triple,), tuple(host_cmd), seconds, rc)
+        DylintPassResult(
+            DylintShape.SEQUENTIAL, (host.triple,), tuple(host_cmd), seconds, rc
+        )
     )
     if rc != 0:
         return results
@@ -158,7 +167,9 @@ def _run_sequential(
         cmd = _check_cmd(target)
         rc, seconds = _run(cmd)
         results.append(
-            DylintPassResult("sequential", (target.triple,), tuple(cmd), seconds, rc)
+            DylintPassResult(
+                DylintShape.SEQUENTIAL, (target.triple,), tuple(cmd), seconds, rc
+            )
         )
         if rc != 0:
             return results
@@ -192,7 +203,7 @@ def _run_multi_target(
         lead = () if results else (host.triple,)
         triples = lead + tuple(t.triple for t in group)
         results.append(
-            DylintPassResult("multi-target", triples, tuple(cmd), seconds, rc)
+            DylintPassResult(DylintShape.MULTI_TARGET, triples, tuple(cmd), seconds, rc)
         )
         if rc != 0:
             return results
@@ -234,21 +245,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"targets={','.join(t.triple for t in cross)}")
         return 0
 
+    shape = DylintShape.parse(args.shape)
     print(
-        f"dylint lane: host={host.triple} cross={[t.triple for t in cross]} shape={args.shape}"
+        f"dylint lane: host={host.triple} cross={[t.triple for t in cross]} shape={shape.value}"
     )
 
-    if args.shape == "multi-target":
+    if shape is DylintShape.MULTI_TARGET:
         results = _run_multi_target(host, cross)
     else:
         results = _run_sequential(host, cross)
 
     total_seconds = sum(r.seconds for r in results)
     print(f"dylint lane: {len(results)} pass(es), {total_seconds:.1f}s total")
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary_path:
-        with open(summary_path, "a", encoding="utf-8") as fh:
-            fh.write(f"\n### Dylint lane ({args.shape})\n\n")
+    summary_path = EnvSnapshot.capture().get_path(EnvKey.GITHUB_STEP_SUMMARY)
+    if summary_path is not None:
+        with summary_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n### Dylint lane ({shape.value})\n\n")
             fh.write("| targets | seconds | rc |\n|---|---|---|\n")
             for r in results:
                 fh.write(
@@ -257,9 +269,7 @@ def main(argv: list[str] | None = None) -> int:
             fh.write(f"\n**total**: {total_seconds:.1f}s\n")
 
     if args.results_out:
-        Path(args.results_out).write_text(
-            json.dumps([asdict(r) for r in results], indent=2), encoding="utf-8"
-        )
+        Path(args.results_out).write_text(_encode_results(results), encoding="utf-8")
 
     return next((r.returncode for r in results if r.returncode != 0), 0)
 

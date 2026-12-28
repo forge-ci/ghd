@@ -1,5 +1,6 @@
 //! Bounded, identity-pinned real-gh execution. No shell or ambient auth reuse.
 
+use ghd_core::env::{EnvKey, SpawnSpecEnvExt};
 use ghd_core::proto::{GhReadRequest, GhReadResponse};
 use ghd_core::reads::CONTEXT_ENV;
 use kernal_api::{SpawnSpec, StreamMode};
@@ -53,41 +54,41 @@ pub fn validate(request: &GhReadRequest) -> io::Result<()> {
     Ok(())
 }
 
+const INHERITED_HOST_KEYS: &[EnvKey] = &[
+    EnvKey::Path,
+    EnvKey::Pathext,
+    EnvKey::Systemroot,
+    EnvKey::Windir,
+    EnvKey::Comspec,
+    EnvKey::Tmp,
+    EnvKey::Temp,
+    EnvKey::Tmpdir,
+    EnvKey::LdLibraryPath,
+    EnvKey::DyldLibraryPath,
+];
+
 pub fn spec(request: &GhReadRequest, host: &str, token: &str, args: &[String]) -> SpawnSpec {
     let mut spec = SpawnSpec::new(&request.program)
         .args(args.iter().cloned())
         .clear_env(true)
         .current_dir(&request.cwd)
         .stdin(StreamMode::Null)
-        .kill_when_owner_dies(true);
-    for name in [
-        "PATH",
-        "PATHEXT",
-        "SYSTEMROOT",
-        "WINDIR",
-        "COMSPEC",
-        "TMP",
-        "TEMP",
-        "TMPDIR",
-        "LD_LIBRARY_PATH",
-        "DYLD_LIBRARY_PATH",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            spec = spec.env(name, value);
+        .kill_when_owner_dies(true)
+        .with_inherited_env_keys(INHERITED_HOST_KEYS);
+    for variable in &request.environment {
+        if let Some(key) = EnvKey::from_name(&variable.name) {
+            spec = spec.with_env_key(key, &variable.value);
         }
     }
-    for variable in &request.environment {
-        spec = spec.env(&variable.name, &variable.value);
-    }
-    spec.env("GH_HOST", host)
-        .env("GH_TOKEN", token)
-        .env("GITHUB_TOKEN", token)
-        .env("GH_ENTERPRISE_TOKEN", token)
-        .env("GITHUB_ENTERPRISE_TOKEN", token)
-        .env("GHD_PASSTHROUGH", "1")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
+    spec.with_env_key(EnvKey::GhHost, host)
+        .with_env_key(EnvKey::GhToken, token)
+        .with_env_key(EnvKey::GithubToken, token)
+        .with_env_key(EnvKey::GhEnterpriseToken, token)
+        .with_env_key(EnvKey::GithubEnterpriseToken, token)
+        .with_env_key(EnvKey::GhdPassthrough, "1")
+        .with_env_key(EnvKey::GhPromptDisabled, "1")
+        .with_env_key(EnvKey::GhNoUpdateNotifier, "1")
+        .with_env_key(EnvKey::GhNoExtensionUpdateNotifier, "1")
 }
 
 #[cfg(test)]
@@ -157,7 +158,7 @@ mod tests {
 
     #[test]
     fn capacity_fixture_child() {
-        let Some(directory) = std::env::var_os("GHD_CAPACITY_FIXTURE") else {
+        let Some(directory) = ghd_core::env::get_os(EnvKey::GhdCapacityFixture) else {
             return;
         };
         let directory = std::path::PathBuf::from(directory);
@@ -201,7 +202,7 @@ mod tests {
                         "gh_executor::tests::capacity_fixture_child",
                         "--nocapture",
                     ])
-                    .env("GHD_CAPACITY_FIXTURE", &directory)
+                    .with_env_key(EnvKey::GhdCapacityFixture, &directory)
                     .stdin(StreamMode::Null);
                 let control = crate::governance::Control::at(
                     directory.join("governor"),

@@ -1,9 +1,12 @@
 //! Bounded payload-free request evidence; raw arguments are never retained.
 use crate::{governance, server::State};
-use ghd_core::proto::GhReadRequest;
+use ghd_core::{
+    json_codec::{self, ObjectWriter, ToJsonValue},
+    proto::GhReadRequest,
+};
 use kernal_api::{
     http_server::{Request, Response},
-    json::{self, Value},
+    json::{Layout, Value},
 };
 use prost::Message;
 use std::{
@@ -13,6 +16,98 @@ use std::{
     time::Instant,
 };
 const CAPACITY: usize = 256;
+const LEDGER_SCOPE: &str = "Bounded daemon-managed request window; dispatches are logical managed operations, not exact provider requests/points; null means unknown.";
+
+#[derive(Clone, Debug)]
+pub(crate) struct LedgerEntry {
+    at_ms: u64,
+    latency_us: u64,
+    response_bytes: u64,
+    source: String,
+    operation_kind: String,
+    cache_eligible: bool,
+    command: String,
+    key: String,
+    caller: String,
+    args: Option<Vec<String>>,
+    upstream_dispatches: Option<u64>,
+}
+
+impl ToJsonValue for LedgerEntry {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_u64("at_ms", self.at_ms)
+            .field_u64("latency_us", self.latency_us)
+            .field_u64("response_bytes", self.response_bytes)
+            .field_str("source", &self.source)
+            .field_str("operation_kind", &self.operation_kind)
+            .field_bool("cache_eligible", self.cache_eligible)
+            .field_str("command", &self.command)
+            .field_str("key", &self.key)
+            .field_str("caller", &self.caller)
+            .field_opt_strings("args", self.args.as_deref())
+            .field_opt_u64("upstream_dispatches", self.upstream_dispatches)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CommandCounts(BTreeMap<String, u64>);
+
+impl ToJsonValue for CommandCounts {
+    fn to_json_value(&self) -> Value {
+        let mut writer = ObjectWriter::new();
+        for (key, value) in &self.0 {
+            writer = writer.field_u64(key, *value);
+        }
+        writer.finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LedgerSummary {
+    commands: BTreeMap<String, CommandCounts>,
+    schema: u64,
+    capacity: u64,
+    dropped: u64,
+    evictions: u64,
+    scope: String,
+}
+
+impl ToJsonValue for LedgerSummary {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_struct_map("commands", &self.commands)
+            .field_u64("schema", self.schema)
+            .field_u64("capacity", self.capacity)
+            .field_u64("dropped", self.dropped)
+            .field_u64("evictions", self.evictions)
+            .field_str("scope", &self.scope)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LedgerDocument {
+    summary: LedgerSummary,
+    entries: Vec<LedgerEntry>,
+}
+
+impl ToJsonValue for LedgerDocument {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .extend_from(self.summary.to_json_value())
+            .field_array(
+                "entries",
+                self.entries
+                    .iter()
+                    .map(ToJsonValue::to_json_value)
+                    .collect(),
+            )
+            .finish()
+    }
+}
+
 #[derive(Default)]
 struct Outcome {
     source: String,
@@ -25,7 +120,7 @@ kernal_api::task_local! { static CURRENT: Arc<Mutex<Outcome>> = LEDGER_STORAGE; 
 pub(crate) struct Ledger {
     started: Instant,
     capture: bool,
-    rows: Mutex<(VecDeque<Value>, u64)>,
+    rows: Mutex<(VecDeque<LedgerEntry>, u64)>,
 }
 impl Ledger {
     pub(crate) fn new() -> io::Result<Self> {
@@ -45,12 +140,8 @@ impl Ledger {
             rows: Mutex::default(),
         })
     }
-    pub(crate) fn summary(&self, evictions: u64) -> io::Result<Value> {
-        let Value::Object(mut doc) = self.document(evictions)? else {
-            return Err(io::Error::other("ledger schema"));
-        };
-        doc.remove("entries");
-        Ok(Value::Object(doc))
+    pub(crate) fn summary(&self, evictions: u64) -> io::Result<LedgerSummary> {
+        Ok(self.document(evictions)?.summary)
     }
     fn begin<'a>(&'a self, request: &Request, path: &str) -> Event<'a> {
         let backend = if path == "/v1/read/gh" {
@@ -100,36 +191,34 @@ impl Ledger {
             },
         }
     }
-    pub(crate) fn document(&self, evictions: u64) -> io::Result<Value> {
+    pub(crate) fn document(&self, evictions: u64) -> io::Result<LedgerDocument> {
         let rows = self
             .rows
             .lock()
             .map_err(|_| io::Error::other("ledger poisoned"))?;
-        let mut commands: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+        let mut commands: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
         for row in &rows.0 {
-            let Value::Object(row) = row else {
-                continue;
-            };
-            let (Some(Value::String(command)), Some(Value::String(source))) =
-                (row.get("command"), row.get("source"))
-            else {
-                continue;
-            };
-            let counts = commands.entry(command.clone()).or_default();
-            for key in ["requests", source.as_str()] {
-                let count = counts.entry(key.into()).or_insert(Value::Unsigned(0));
-                if let Value::Unsigned(count) = count {
-                    *count = count.saturating_add(1);
-                }
+            let counts = commands.entry(row.command.clone()).or_default();
+            for key in ["requests", row.source.as_str()] {
+                let count = counts.entry(key.into()).or_insert(0);
+                *count = count.saturating_add(1);
             }
         }
-        Ok(Value::Object(BTreeMap::from([
-            ("commands".into(), Value::Object(commands.into_iter().map(|(key, counts)| (key, Value::Object(counts))).collect())),
-            ("schema".into(), Value::Unsigned(1)), ("capacity".into(), Value::Unsigned(CAPACITY as u64)),
-            ("dropped".into(), Value::Unsigned(rows.1)), ("evictions".into(), Value::Unsigned(evictions)),
-            ("entries".into(), Value::Array(rows.0.iter().cloned().collect())),
-            ("scope".into(), Value::String("Bounded daemon-managed request window; dispatches are logical managed operations, not exact provider requests/points; null means unknown.".into())),
-        ])))
+        let summary = LedgerSummary {
+            commands: commands
+                .into_iter()
+                .map(|(k, v)| (k, CommandCounts(v)))
+                .collect(),
+            schema: 1,
+            capacity: CAPACITY as u64,
+            dropped: rows.1,
+            evictions,
+            scope: LEDGER_SCOPE.into(),
+        };
+        Ok(LedgerDocument {
+            summary,
+            entries: rows.0.iter().cloned().collect(),
+        })
     }
 }
 fn operation_kind(path: &str, body: &[u8]) -> &'static str {
@@ -197,28 +286,20 @@ impl Drop for Event<'_> {
                 .dispatches
                 .or_else(|| matches!(source, "hit" | "coalesced").then_some(0))
         };
-        let n = |value: u128| Value::Unsigned(u64::try_from(value).unwrap_or(u64::MAX));
-        let row = Value::Object(BTreeMap::from([
-            ("at_ms".into(), n(self.ledger.started.elapsed().as_millis())),
-            ("latency_us".into(), n(self.started.elapsed().as_micros())),
-            ("response_bytes".into(), n(outcome.bytes as u128)),
-            ("source".into(), Value::String(source.into())),
-            ("operation_kind".into(), Value::String(self.kind.into())),
-            ("cache_eligible".into(), Value::Bool(self.eligible)),
-            ("command".into(), Value::String(self.command.clone())),
-            ("key".into(), Value::String(self.key.clone())),
-            ("caller".into(), Value::String(self.caller.clone())),
-            (
-                "args".into(),
-                self.args.as_ref().map_or(Value::Null, |args| {
-                    Value::Array(args.iter().cloned().map(Value::String).collect())
-                }),
-            ),
-            (
-                "upstream_dispatches".into(),
-                dispatches.map_or(Value::Null, Value::Unsigned),
-            ),
-        ]));
+        let to_u64 = |value: u128| u64::try_from(value).unwrap_or(u64::MAX);
+        let row = LedgerEntry {
+            at_ms: to_u64(self.ledger.started.elapsed().as_millis()),
+            latency_us: to_u64(self.started.elapsed().as_micros()),
+            response_bytes: to_u64(outcome.bytes as u128),
+            source: source.into(),
+            operation_kind: self.kind.into(),
+            cache_eligible: self.eligible,
+            command: self.command.clone(),
+            key: self.key.clone(),
+            caller: self.caller.clone(),
+            args: self.args.clone(),
+            upstream_dispatches: dispatches,
+        };
         if rows.0.len() == CAPACITY {
             rows.0.pop_front();
             rows.1 = rows.1.saturating_add(1);
@@ -282,7 +363,7 @@ pub(crate) async fn report(state: &State, html: bool) -> Response {
     let body = state
         .ledger
         .document(evictions)
-        .and_then(|value| json::encode(&value, json::Layout::Pretty).map_err(io::Error::other));
+        .and_then(|doc| json_codec::encode_struct(&doc, Layout::Pretty));
     match body {
         Ok(body) => {
             let body = if html {

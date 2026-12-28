@@ -16,13 +16,59 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
+from enum import Enum
 from http.client import HTTPMessage
 from pathlib import Path, PurePosixPath
-from typing import IO, cast
+from typing import IO, NamedTuple, cast
 from urllib.parse import urlsplit
 
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_BINARY = 64 * 1024 * 1024
+
+
+class ToolKind(Enum):
+    GH = "gh"
+    GHD = "ghd"
+
+    @classmethod
+    def parse(cls, value: ToolKind | str) -> ToolKind:
+        if isinstance(value, cls):
+            return value
+        for member in cls:
+            if member.value == value:
+                return member
+        raise ValueError(f"unsupported tool kind: {value!r}")
+
+
+class BootstrapCommand(Enum):
+    INSTALL = "install"
+    UPGRADE = "upgrade"
+    STATUS = "status"
+    UNINSTALL = "uninstall"
+    RUN = "run"
+
+    @classmethod
+    def parse(cls, value: BootstrapCommand | str) -> BootstrapCommand:
+        if isinstance(value, cls):
+            return value
+        for member in cls:
+            if member.value == value:
+                return member
+        raise ValueError(f"unsupported bootstrap command: {value!r}")
+
+
+class BootstrapEnvKey(Enum):
+    GHD_PUBLISHER = "GHD_PUBLISHER"
+
+
+class ArtifactSource(NamedTuple):
+    archive: str | None
+    url: str | None
+    sha256: str
+
+
+def _env_get(key: BootstrapEnvKey) -> str | None:
+    return os.environ.get(key.value)
 
 
 class SecureRedirect(urllib.request.HTTPRedirectHandler):
@@ -50,12 +96,17 @@ def bounded(stream: IO[bytes], limit: int) -> bytes:
     return data
 
 
-def artifact(args: argparse.Namespace) -> bytes:
+def artifact(args: argparse.Namespace | ArtifactSource) -> bytes:
     if args.archive:
         with Path(args.archive).open("rb") as stream:
             data = bounded(stream, MAX_ARCHIVE)
     else:
-        parsed = urlsplit(args.url)
+        url = args.url
+        if not isinstance(url, str) or not url:
+            raise ValueError(
+                "download requires an explicit credential-free HTTPS artifact URL"
+            )
+        parsed = urlsplit(url)
         if (
             parsed.scheme != "https"
             or not parsed.hostname
@@ -65,7 +116,7 @@ def artifact(args: argparse.Namespace) -> bytes:
                 "download requires an explicit credential-free HTTPS artifact URL"
             )
         with urllib.request.build_opener(SecureRedirect()).open(
-            args.url, timeout=60
+            url, timeout=60
         ) as stream:
             if urlsplit(stream.geturl()).scheme != "https":
                 raise ValueError("artifact redirect left HTTPS")
@@ -75,12 +126,13 @@ def artifact(args: argparse.Namespace) -> bytes:
     return data
 
 
-def extract(archive: Path, member: str, kind: str) -> bytes:
+def extract(archive: Path, member: str, kind: ToolKind | str) -> bytes:
+    tool_kind = ToolKind.parse(kind)
     parts = PurePosixPath(member)
     if (
         parts.is_absolute()
         or ".." in parts.parts
-        or parts.name not in (kind, kind + ".exe")
+        or parts.name not in (tool_kind.value, tool_kind.value + ".exe")
     ):
         raise ValueError("select the exact regular tool member")
     if zipfile.is_zipfile(archive):
@@ -242,9 +294,10 @@ def launcher_templates(directory: Path, root: Path) -> None:
 
 
 def install(args: argparse.Namespace) -> None:
+    tool_kind = ToolKind.parse(args.kind)
     if args.launchers:
         if (
-            args.kind != "ghd"
+            tool_kind is not ToolKind.GHD
             or not args.launchers.is_absolute()
             or not args.launchers.parent.is_dir()
         ):
@@ -260,11 +313,11 @@ def install(args: argparse.Namespace) -> None:
         stage = Path(temporary)
         archive = stage / "artifact"
         archive.write_bytes(data)
-        body = extract(archive, args.member, args.kind)
+        body = extract(archive, args.member, tool_kind)
         source = stage / PurePosixPath(args.member).name
         source.write_bytes(body)
         source.chmod(0o700)
-        publisher = source if args.kind == "ghd" else Path(args.ghd or "ghd")
+        publisher = source if tool_kind is ToolKind.GHD else Path(args.ghd or "ghd")
         publisher_ready(publisher)
         checked(
             [
@@ -272,7 +325,7 @@ def install(args: argparse.Namespace) -> None:
                 "tools",
                 "publish",
                 str(args.root),
-                args.kind,
+                tool_kind.value,
                 str(source),
                 args.version,
                 args.sha256.lower(),
@@ -301,7 +354,9 @@ def install(args: argparse.Namespace) -> None:
 
 
 def runtime_publisher(args: argparse.Namespace) -> Path:
-    selected = args.ghd or os.environ.get("GHD_PUBLISHER") or shutil.which("ghd")
+    selected = (
+        args.ghd or _env_get(BootstrapEnvKey.GHD_PUBLISHER) or shutil.which("ghd")
+    )
     if not selected:
         raise ValueError(
             "runtime needs a separately trusted publisher on PATH or GHD_PUBLISHER"
@@ -316,14 +371,16 @@ def runtime_publisher(args: argparse.Namespace) -> Path:
 
 
 def lifecycle(args: argparse.Namespace) -> int:
+    command = BootstrapCommand.parse(args.command)
+    tool_kind = ToolKind.parse(args.kind)
     publisher = runtime_publisher(args)
     launchers = getattr(args, "launchers", None)
     if launchers:
-        if args.command != "uninstall" or args.kind != "ghd":
+        if command is not BootstrapCommand.UNINSTALL or tool_kind is not ToolKind.GHD:
             raise ValueError("launcher removal belongs to ghd uninstall")
         checked([str(publisher), "tools", "remove-launchers", str(launchers)])
     return subprocess.run(
-        [str(publisher), "tools", args.command, str(args.root), args.kind],
+        [str(publisher), "tools", command.value, str(args.root), tool_kind.value],
         check=False,
         timeout=30,
     ).returncode
@@ -341,17 +398,18 @@ def run(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("install", "upgrade", "status", "uninstall", "run"):
-        command = commands.add_parser(name)
+    kind_choices = tuple(k.value for k in ToolKind)
+    for cmd in BootstrapCommand:
+        command = commands.add_parser(cmd.value)
         command.add_argument("--root", type=Path, required=True)
         command.add_argument("--ghd")
-        if name == "run":
+        if cmd is BootstrapCommand.RUN:
             command.add_argument("words", nargs=argparse.REMAINDER)
             continue
-        command.add_argument("--kind", choices=("gh", "ghd"), required=True)
-        if name == "uninstall":
+        command.add_argument("--kind", choices=kind_choices, required=True)
+        if cmd is BootstrapCommand.UNINSTALL:
             command.add_argument("--launchers", type=Path)
-        if name in ("install", "upgrade"):
+        if cmd in (BootstrapCommand.INSTALL, BootstrapCommand.UPGRADE):
             source = command.add_mutually_exclusive_group(required=True)
             source.add_argument("--archive")
             source.add_argument("--url")
@@ -362,15 +420,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.root.is_absolute():
         parser.error("--root must be absolute")
+    cmd = BootstrapCommand.parse(args.command)
     try:
-        if args.command in ("install", "upgrade"):
+        if cmd in (BootstrapCommand.INSTALL, BootstrapCommand.UPGRADE):
             if len(args.sha256) != 64 or any(
                 char not in "0123456789abcdefABCDEF" for char in args.sha256
             ):
                 raise ValueError("--sha256 needs 64 hexadecimal characters")
             install(args)
             return 0
-        if args.command == "run":
+        if cmd is BootstrapCommand.RUN:
             return run(args)
         return lifecycle(args)
     except (

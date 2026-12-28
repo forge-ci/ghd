@@ -103,6 +103,7 @@ jobs:
       pr-title: ${{ github.event.pull_request.title || '' }}
       event-name: ${{ github.event_name }}
       dispatch-sha: ${{ github.event.inputs.sha || '' }}
+      skip-dylint: ${{ needs.verify.outputs.skip_dylint }}
 
   # Round-4B (ci.yml#6 §6, "pre-prune before writing"). Writer flows only
   # (`plan.cache_mode == "write"`: main push, nightly) -- a PR run skips
@@ -241,7 +242,7 @@ jobs:
     # would otherwise skip `fast` on every PR too, since `success()` is
     # false when any `needs:` entry is skipped, not just failed.
     # Tests/fast always run in CI (GATE-019): never skipped on client attestation.
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.fast_reused != 'true' && needs.reuse-decision.outputs.reuse != 'true' }}
+    if: ${{ !cancelled() && !failure() && format('{0}:{1}', needs.precheck.outputs.run_fast, needs.reuse-decision.outputs.reuse == 'true') == 'true:false' }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -423,7 +424,7 @@ jobs:
     name: dylint [${{ fromJSON(needs.precheck.outputs.lane_digests_json).dylint }}]
     needs: [pool, verify, precheck, cache-maint]
     # See `fast`'s identical condition comment above.
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.dylint_reused != 'true' && needs.verify.outputs.skip_dylint != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_dylint == 'true' }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
@@ -495,7 +496,7 @@ jobs:
     name: platform-build (${{ matrix.lane.id }}) (on ubuntu-24.04, soldr) [${{ fromJSON(needs.precheck.outputs.lane_digests_json)[format('platform:{0}', matrix.lane.id)] }}]
     needs: [pool, precheck, cache-maint]
     # See `fast`'s identical condition comment above.
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.platform_lanes_todo_json != '[]' }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_platform_build == 'true' }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
@@ -606,7 +607,7 @@ jobs:
     # -- including a job this one doesn't directly `need:` at all
     # (`cache-maint`, skipped on every PR run by design). Same fix as
     # `fast`/`dylint`/`platform-build`'s identical-shaped conditions.
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.platform-build.result == 'success' }}
+    if: ${{ !cancelled() && !failure() && needs.platform-build.result == 'success' }}
     runs-on: ${{ needs.precheck.outputs.is-release != 'true' && matrix.lane.runs_on == 'ubuntu-24.04' && fromJSON(needs.pool.outputs.runs-on) || matrix.lane.runs_on }}
     timeout-minutes: 15
     permissions:
@@ -707,7 +708,7 @@ jobs:
     name: release-guard
     needs: [precheck, cache-maint]
     # See `fast`'s identical condition comment above (cache-maint tolerance).
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.precheck.outputs.is-release == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.is-release == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -736,7 +737,7 @@ jobs:
   release-linux-x64:
     name: release-linux-x64
     needs: [precheck, cache-maint, release-guard]
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && needs.release-guard.result == 'success' }}
+    if: ${{ !cancelled() && !failure() && needs.release-guard.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -978,7 +979,7 @@ jobs:
   release-verify:
     name: release-verify
     needs: [precheck, release-guard, release-linux-x64, platform-build, platform-run, release-musl-smoke]
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && fromJSON(needs.precheck.outputs.plan).publish != 'none' }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_release_verify == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1081,7 +1082,7 @@ jobs:
   publish:
     name: publish
     needs: [precheck, release-verify]
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && fromJSON(needs.precheck.outputs.plan).publish == 'mock' }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: pypi
@@ -1120,7 +1121,7 @@ jobs:
   release-handoff:
     name: release-handoff
     needs: [precheck, release-verify, publish]
-    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' && needs.release-verify.result == 'success' && needs.publish.result == 'success' }}
+    if: ${{ success() && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1150,7 +1151,7 @@ jobs:
   perf:
     name: perf
     needs: [pool, precheck, cache-maint]
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && contains(fromJSON(needs.precheck.outputs.suites_json), 'perf') }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_perf == 'true' }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -1218,7 +1219,7 @@ jobs:
   init:
     name: init
     needs: [pool, precheck, cache-maint]
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' && contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'init') }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_init == 'true' }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 25
     permissions:

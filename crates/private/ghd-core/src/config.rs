@@ -1,5 +1,6 @@
 //! Optional bounded owner-private JSON configuration, overridden by environment.
-use crate::platform;
+use crate::env::{self, EnvKey};
+use crate::{json_codec, platform};
 use kernal_api::json::{self, Value};
 use std::{collections::BTreeMap, io, path::PathBuf};
 fn invalid() -> io::Error {
@@ -9,32 +10,36 @@ fn invalid() -> io::Error {
     )
 }
 pub fn parse(bytes: &[u8]) -> io::Result<BTreeMap<String, String>> {
-    let Value::Object(values) = json::parse(bytes).map_err(|_| invalid())? else {
-        return Err(invalid());
-    };
+    let values = json_codec::parse_object(bytes).map_err(|_| invalid())?;
     let mut result = BTreeMap::new();
     for (key, value) in values {
-        let text = if key == "GHD_CACHE_TTLS" {
+        let text = if key == EnvKey::GhdCacheTtls.name() {
             let encoded = json::encode(&value, json::Layout::Compact).map_err(|_| invalid())?;
             let text = String::from_utf8(encoded).map_err(|_| invalid())?;
             crate::cache_policy::Policy::parse(Some(&text), None)?;
             text
         } else if matches!(
-            key.as_str(),
-            "GHD_FRESH_MS"
-                | "GHD_CACHE_MAX_ENTRIES"
-                | "GHD_CACHE_MAX_BYTES"
-                | "GHD_RATE_RESERVE"
-                | "GHD_CACHE_SETTLED_MS"
-                | "GHD_CACHE_DISK"
-                | "GHD_LOG_ARGS"
+            EnvKey::from_name(&key),
+            Some(
+                EnvKey::GhdFreshMs
+                    | EnvKey::GhdCacheMaxEntries
+                    | EnvKey::GhdCacheMaxBytes
+                    | EnvKey::GhdRateReserve
+                    | EnvKey::GhdCacheSettledMs
+                    | EnvKey::GhdCacheDisk
+                    | EnvKey::GhdLogArgs
+            )
         ) {
             let number = match value {
                 Value::Unsigned(number) => number,
                 Value::Signed(number) => u64::try_from(number).map_err(|_| invalid())?,
                 _ => return Err(invalid()),
             };
-            if matches!(key.as_str(), "GHD_CACHE_DISK" | "GHD_LOG_ARGS") && number > 1 {
+            if matches!(
+                EnvKey::from_name(&key),
+                Some(EnvKey::GhdCacheDisk | EnvKey::GhdLogArgs)
+            ) && number > 1
+            {
                 return Err(invalid());
             }
             number.to_string()
@@ -45,8 +50,9 @@ pub fn parse(bytes: &[u8]) -> io::Result<BTreeMap<String, String>> {
     }
     Ok(result)
 }
-pub fn value(name: &str) -> io::Result<Option<String>> {
-    let values = match std::env::var_os("GHD_CONFIG") {
+
+pub fn value_key(key: EnvKey) -> io::Result<Option<String>> {
+    let values = match env::get_os(EnvKey::GhdConfig) {
         None => BTreeMap::new(),
         Some(path) => {
             let path = PathBuf::from(path);
@@ -56,26 +62,31 @@ pub fn value(name: &str) -> io::Result<Option<String>> {
             parse(&platform::fs::read_private_file(&path, 16384)?)?
         }
     };
-    match std::env::var(name) {
+    match env::get(key) {
         Ok(value) => Ok(Some(value)),
-        Err(std::env::VarError::NotPresent) => Ok(values.get(name).cloned()),
+        Err(std::env::VarError::NotPresent) => Ok(values.get(key.name()).cloned()),
         Err(_) => Err(invalid()),
     }
 }
 
+pub fn value(name: &str) -> io::Result<Option<String>> {
+    let key = EnvKey::from_name(name).ok_or_else(invalid)?;
+    value_key(key)
+}
+
 pub fn validate() -> io::Result<()> {
-    for name in [
-        "GHD_FRESH_MS",
-        "GHD_CACHE_MAX_ENTRIES",
-        "GHD_CACHE_MAX_BYTES",
-        "GHD_RATE_RESERVE",
-        "GHD_CACHE_SETTLED_MS",
-        "GHD_CACHE_DISK",
-        "GHD_LOG_ARGS",
+    for key in [
+        EnvKey::GhdFreshMs,
+        EnvKey::GhdCacheMaxEntries,
+        EnvKey::GhdCacheMaxBytes,
+        EnvKey::GhdRateReserve,
+        EnvKey::GhdCacheSettledMs,
+        EnvKey::GhdCacheDisk,
+        EnvKey::GhdLogArgs,
     ] {
-        if let Some(value) = value(name)? {
+        if let Some(value) = value_key(key)? {
             let number = value.parse::<u64>().map_err(|_| invalid())?;
-            if matches!(name, "GHD_CACHE_DISK" | "GHD_LOG_ARGS") && number > 1 {
+            if matches!(key, EnvKey::GhdCacheDisk | EnvKey::GhdLogArgs) && number > 1 {
                 return Err(invalid());
             }
         }

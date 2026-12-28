@@ -1,10 +1,52 @@
 //! Client-side read routing shared by CLI and native Python bindings.
 
+use crate::env::{self, EnvKey};
 use crate::proto::{EnvironmentVariable, GhReadRequest, GhReadResponse};
 use crate::{client, compat, resource};
 use prost::Message;
 use std::io::{self, IsTerminal, Write};
 use std::time::UNIX_EPOCH;
+
+/// Typed environment keys allowed to cross the wire as output/config context.
+pub const CONTEXT_ENV_KEYS: &[EnvKey] = &[
+    EnvKey::GhConfigDir,
+    EnvKey::GhRepo,
+    EnvKey::GhForceTty,
+    EnvKey::GhColorLabels,
+    EnvKey::GhAccessibleColors,
+    EnvKey::GhPager,
+    EnvKey::GhPromptDisabled,
+    EnvKey::GhMdv2,
+    EnvKey::NoColor,
+    EnvKey::Clicolor,
+    EnvKey::ClicolorForce,
+    EnvKey::Pager,
+    EnvKey::Path,
+    EnvKey::Pathext,
+    EnvKey::Term,
+    EnvKey::Lang,
+    EnvKey::LcAll,
+    EnvKey::LcCtype,
+    EnvKey::LcTime,
+    EnvKey::Tz,
+    EnvKey::Home,
+    EnvKey::Userprofile,
+    EnvKey::Appdata,
+    EnvKey::LocalAppdata,
+    EnvKey::XdgConfigHome,
+    EnvKey::XdgCacheHome,
+    EnvKey::SslCertFile,
+    EnvKey::SslCertDir,
+    EnvKey::CurlCaBundle,
+    EnvKey::HttpProxy,
+    EnvKey::HttpsProxy,
+    EnvKey::NoProxy,
+    EnvKey::AllProxy,
+    EnvKey::HttpProxyLower,
+    EnvKey::HttpsProxyLower,
+    EnvKey::NoProxyLower,
+    EnvKey::AllProxyLower,
+];
 
 /// Only output/configuration context crosses the wire; credentials are resolved
 /// independently and the daemon pins its own identity's token in its children.
@@ -74,19 +116,22 @@ fn worktree_stamp() -> io::Result<String> {
 }
 
 pub fn uncached_context() -> bool {
-    ["GH_FORCE_TTY", "CLICOLOR_FORCE", "GH_DEBUG", "DEBUG"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    [
+        EnvKey::GhForceTty,
+        EnvKey::ClicolorForce,
+        EnvKey::GhDebug,
+        EnvKey::Debug,
+    ]
+    .into_iter()
+    .any(env::is_non_empty)
 }
 
 pub fn prepare(args: &[String]) -> io::Result<Option<GhReadRequest>> {
     if uncached_context() {
         return Ok(None);
     }
-    let host = std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".into());
-    let repo = std::env::var("GH_REPO")
-        .ok()
-        .filter(|repo| !repo.is_empty());
+    let host = env::get_opt(EnvKey::GhHost).unwrap_or_else(|| "github.com".into());
+    let repo = env::get_non_empty(EnvKey::GhRepo);
     let Some(plan) = resource::prepare(args, &host, repo.as_deref())? else {
         return Ok(None);
     };
@@ -123,18 +168,18 @@ pub fn backend_request(
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
-    let environment = CONTEXT_ENV
+    let environment = CONTEXT_ENV_KEYS
         .iter()
-        .map(|name| {
-            let mut value = std::env::var(name).unwrap_or_default();
+        .map(|&key| {
+            let mut value = env::get_opt(key).unwrap_or_default();
             if matches!(
-                *name,
-                "GH_CONFIG_DIR"
-                    | "XDG_CONFIG_HOME"
-                    | "XDG_CACHE_HOME"
-                    | "SSL_CERT_FILE"
-                    | "SSL_CERT_DIR"
-                    | "CURL_CA_BUNDLE"
+                key,
+                EnvKey::GhConfigDir
+                    | EnvKey::XdgConfigHome
+                    | EnvKey::XdgCacheHome
+                    | EnvKey::SslCertFile
+                    | EnvKey::SslCertDir
+                    | EnvKey::CurlCaBundle
             ) && !value.is_empty()
             {
                 let path = std::path::Path::new(&value);
@@ -143,7 +188,7 @@ pub fn backend_request(
                 }
             }
             Ok(EnvironmentVariable {
-                name: (*name).into(),
+                name: key.name().into(),
                 value,
             })
         })
@@ -218,7 +263,7 @@ pub fn run_or_passthrough(args: &[&str]) -> io::Result<()> {
     let response = request_reply(&request)?;
     io::stdout().lock().write_all(&response.stdout)?;
     io::stderr().lock().write_all(&response.stderr)?;
-    if std::env::var_os("GHD_DEBUG").is_some() {
+    if env::is_set(EnvKey::GhdDebug) {
         writeln!(io::stderr().lock(), "ghd: {}", response.source)?;
     }
     if response.exit_code == 0 {
