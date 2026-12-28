@@ -1,5 +1,6 @@
 //! Validation and IPC for watch requests.
 
+use crate::env::{self, EnvKey};
 use crate::{client, fields, proto::WaitRequest};
 use prost::Message;
 use std::io::{self, Write};
@@ -50,7 +51,7 @@ fn parse_pr(args: &[&str]) -> Option<WaitRequest> {
 }
 
 fn submit(mut request: WaitRequest) -> io::Result<ExitCode> {
-    request.signal_url = std::env::var("GHD_SIGNAL_URL").ok();
+    request.signal_url = env::get_opt(EnvKey::GhdSignalUrl);
     let (status, mut json) = client::call_with_timeout(
         "POST",
         "/v1/wait",

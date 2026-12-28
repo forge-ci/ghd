@@ -1,5 +1,7 @@
 //! Repository snapshots share one documented GraphQL selection and schema.
 
+use crate::env::{self, EnvKey};
+use crate::json_codec::{self, ObjectReader, ObjectWriter, ToJsonValue};
 use crate::{
     client, compat, identity,
     proto::{SnapshotRequest, SnapshotResponse},
@@ -7,10 +9,7 @@ use crate::{
 };
 use kernal_api::json::{self, Layout, Value};
 use prost::Message;
-use std::{
-    collections::BTreeMap,
-    io::{self, Write},
-};
+use std::io::{self, Write};
 
 const QUERY: &str = r"query GhdSnapshotV1($owner:String!,$name:String!,$limit:Int!) {
  repository(owner:$owner,name:$name) {
@@ -197,8 +196,8 @@ pub fn request(spec: &Spec) -> io::Result<SnapshotResponse> {
 pub fn run(args: &[String]) -> io::Result<()> {
     let spec = parse(
         args,
-        std::env::var("GH_REPO").ok().as_deref(),
-        &std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".into()),
+        env::get_opt(EnvKey::GhRepo).as_deref(),
+        &env::get_opt(EnvKey::GhHost).unwrap_or_else(|| "github.com".into()),
     )?;
     let response = request(&spec)?;
     if !response.json.is_empty() {
@@ -214,57 +213,51 @@ pub fn run(args: &[String]) -> io::Result<()> {
     }
 }
 
-fn object(value: &Value) -> io::Result<&BTreeMap<String, Value>> {
-    match value {
-        Value::Object(value) => Ok(value),
-        _ => Err(malformed("snapshot object is missing or invalid")),
-    }
+fn object(value: &Value) -> io::Result<ObjectReader<'_>> {
+    ObjectReader::from_value(value)
+        .ok_or_else(|| malformed("snapshot object is missing or invalid"))
 }
-fn field<'a>(value: &'a BTreeMap<String, Value>, name: &str) -> io::Result<&'a Value> {
+fn field<'a>(value: ObjectReader<'a>, name: &str) -> io::Result<&'a Value> {
     value
         .get(name)
         .ok_or_else(|| malformed("snapshot selection is incomplete"))
 }
 fn connection<'a>(
-    value: &'a BTreeMap<String, Value>,
+    value: ObjectReader<'a>,
     name: &str,
     truncated: &mut bool,
 ) -> io::Result<&'a [Value]> {
     let value = object(field(value, name)?)?;
-    let Value::Array(nodes) = field(value, "nodes")? else {
-        return Err(malformed("invalid snapshot nodes"));
-    };
+    let nodes = value
+        .array("nodes")
+        .ok_or_else(|| malformed("invalid snapshot nodes"))?;
     let page = object(field(value, "pageInfo")?)?;
     for (flag, cursor) in [
         ("hasNextPage", "endCursor"),
         ("hasPreviousPage", "startCursor"),
     ] {
-        let Value::Bool(more) = field(page, flag)? else {
-            return Err(malformed("invalid snapshot pagination"));
-        };
-        if *more {
+        let more = page
+            .bool(flag)
+            .ok_or_else(|| malformed("invalid snapshot pagination"))?;
+        if more {
             *truncated = true;
-            if !matches!(field(page,cursor)?, Value::String(value) if !value.is_empty()) {
+            if !page.str(cursor).is_some_and(|v| !v.is_empty()) {
                 return Err(malformed("truncated snapshot has no cursor"));
             }
         }
     }
-    if let Some(total) = value.get("totalCount") {
-        let total = match total {
-            Value::Unsigned(total) => *total,
-            Value::Signed(total) if *total >= 0 => {
-                u64::try_from(*total).map_err(io::Error::other)?
-            }
-            _ => return Err(malformed("invalid snapshot totalCount")),
-        };
+    if value.get("totalCount").is_some() {
+        let total = value
+            .u64("totalCount")
+            .ok_or_else(|| malformed("invalid snapshot totalCount"))?;
         if total > u64::try_from(nodes.len()).map_err(io::Error::other)? {
             *truncated = true;
         }
     }
     Ok(nodes)
 }
-fn commit(value: &BTreeMap<String, Value>, truncated: &mut bool) -> io::Result<()> {
-    if !matches!(field(value, "oid")?, Value::String(value) if !value.is_empty()) {
+fn commit(value: ObjectReader<'_>, truncated: &mut bool) -> io::Result<()> {
+    if !value.str("oid").is_some_and(|v| !v.is_empty()) {
         return Err(malformed("snapshot commit has no oid"));
     }
     let rollup = field(value, "statusCheckRollup")?;
@@ -289,25 +282,27 @@ pub fn repository(body: &[u8], expected: &str) -> io::Result<(Value, bool)> {
     }
     let repo = field(object(field(top, "data")?)?, "repository")?.clone();
     let fields = object(&repo)?;
-    if !matches!(field(fields,"nameWithOwner")?, Value::String(name) if name.eq_ignore_ascii_case(expected))
+    if !fields
+        .str("nameWithOwner")
+        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
     {
         return Err(malformed("snapshot repository does not match request"));
     }
-    if !matches!(field(fields, "isPrivate")?, Value::Bool(_)) {
+    if fields.bool("isPrivate").is_none() {
         return Err(malformed("snapshot privacy field is missing"));
     }
     let mut truncated = false;
     let branch = field(fields, "defaultBranchRef")?;
     if !matches!(branch, Value::Null) {
         let branch = object(branch)?;
-        if !matches!(field(branch,"name")?, Value::String(name) if !name.is_empty()) {
+        if !branch.str("name").is_some_and(|name| !name.is_empty()) {
             return Err(malformed("default branch name is missing"));
         }
         commit(object(field(branch, "target")?)?, &mut truncated)?;
     }
     for pr in connection(fields, "pullRequests", &mut truncated)? {
         let pr = object(pr)?;
-        if !matches!(field(pr,"headRefOid")?, Value::String(value) if !value.is_empty()) {
+        if !pr.str("headRefOid").is_some_and(|value| !value.is_empty()) {
             return Err(malformed("snapshot PR head is missing"));
         }
         connection(pr, "reviews", &mut truncated)?;
@@ -323,6 +318,46 @@ pub fn repository(body: &[u8], expected: &str) -> io::Result<(Value, bool)> {
     Ok((repo, truncated))
 }
 
+#[derive(Clone, Debug)]
+pub struct SnapshotFreshness {
+    pub source: String,
+    pub stale: bool,
+    pub age_ms: Option<u64>,
+    pub captured_at_ms: u64,
+    pub reason: String,
+}
+
+impl ToJsonValue for SnapshotFreshness {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_str("source", &self.source)
+            .field_bool("stale", self.stale)
+            .field_opt_u64("age_ms", self.age_ms)
+            .field_u64("captured_at_ms", self.captured_at_ms)
+            .field_str("reason", &self.reason)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SnapshotEnvelope {
+    pub schema: u64,
+    pub repository: Value,
+    pub freshness: SnapshotFreshness,
+    pub truncated: bool,
+}
+
+impl ToJsonValue for SnapshotEnvelope {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_u64("schema", self.schema)
+            .field_value("repository", self.repository.clone())
+            .field_struct("freshness", &self.freshness)
+            .field_bool("truncated", self.truncated)
+            .finish()
+    }
+}
+
 pub fn envelope(
     repo: Value,
     source: &str,
@@ -332,20 +367,19 @@ pub fn envelope(
     captured_at_ms: u64,
     reason: &str,
 ) -> io::Result<Vec<u8>> {
-    let freshness = BTreeMap::from([
-        ("source".into(), Value::String(source.into())),
-        ("stale".into(), Value::Bool(stale)),
-        ("age_ms".into(), age_ms.map_or(Value::Null, Value::Unsigned)),
-        ("captured_at_ms".into(), Value::Unsigned(captured_at_ms)),
-        ("reason".into(), Value::String(reason.into())),
-    ]);
-    let doc = BTreeMap::from([
-        ("schema".into(), Value::Unsigned(1)),
-        ("repository".into(), repo),
-        ("freshness".into(), Value::Object(freshness)),
-        ("truncated".into(), Value::Bool(truncated)),
-    ]);
-    let mut bytes = json::encode(&Value::Object(doc), Layout::Compact).map_err(io::Error::other)?;
+    let doc = SnapshotEnvelope {
+        schema: 1,
+        repository: repo,
+        freshness: SnapshotFreshness {
+            source: source.into(),
+            stale,
+            age_ms,
+            captured_at_ms,
+            reason: reason.into(),
+        },
+        truncated,
+    };
+    let mut bytes = json_codec::encode_struct(&doc, Layout::Compact)?;
     bytes.push(b'\n');
     Ok(bytes)
 }

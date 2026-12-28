@@ -1,6 +1,7 @@
 //! The gh-compatible command surface. Everything here runs in the caller's
 //! process and talks to the daemon through [`crate::client`].
 
+use crate::env::{self, EnvKey};
 use crate::proto::{PrViewRequest, PrViewResponse};
 use crate::{client, version_banner};
 use prost::Message;
@@ -195,7 +196,7 @@ fn pr_view(args: &[&str]) -> io::Result<()> {
     let mut request = parse_pr_view(args, repo_from_git)?;
     request.compact = !io::stdout().is_terminal();
     let reply = pr_view_request(&request)?;
-    if std::env::var_os("GHD_DEBUG").is_some() {
+    if env::is_set(EnvKey::GhdDebug) {
         // One write per line, so concurrent ghd processes sharing a pipe
         // never interleave mid-line.
         io::stderr().write_all(format!("ghd: {}\n", reply.source).as_bytes())?;
@@ -260,7 +261,7 @@ pub fn pr_view_request(request: &PrViewRequest) -> io::Result<PrViewResponse> {
 
 /// `owner/repo` from the `origin` remote, as gh infers it.
 fn repo_from_git() -> io::Result<String> {
-    if let Ok(repo) = std::env::var("GH_REPO") {
+    if let Ok(repo) = env::get(EnvKey::GhRepo) {
         return Ok(repo);
     }
     let output = std::process::Command::new("git")

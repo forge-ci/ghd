@@ -1,9 +1,10 @@
 //! Shutdown rejects active work; one lifetime owner lock prevents competing daemons.
 use crate::server::State;
+use ghd_core::json_codec::{self, ObjectWriter, ToJsonValue};
 use kernal_api::{
     async_engine::{self, CancellationSource},
     http_server::Response,
-    json::{self, Value},
+    json::{Layout, Value},
 };
 use std::{
     io,
@@ -40,8 +41,24 @@ impl Lifecycle {
 fn text(status: u16, body: &str) -> Response {
     Response::new(status, body.as_bytes().to_vec()).unwrap_or_default()
 }
-fn encoded(value: Value) -> Response {
-    match json::encode(&value, json::Layout::Compact) {
+struct CacheKeysReport {
+    keys: Vec<String>,
+    entries: u64,
+    retained_bytes: u64,
+}
+
+impl ToJsonValue for CacheKeysReport {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_strings("keys", &self.keys)
+            .field_u64("entries", self.entries)
+            .field_u64("retained_bytes", self.retained_bytes)
+            .finish()
+    }
+}
+
+fn encoded(report: &impl ToJsonValue) -> Response {
+    match json_codec::encode_struct(report, Layout::Compact) {
         Ok(body) => Response::new(200, body).unwrap_or_default(),
         Err(e) => text(500, &e.to_string()),
     }
@@ -79,19 +96,11 @@ pub(crate) async fn stop(state: &State) -> Response {
 pub(crate) async fn keys(state: &State) -> Response {
     let cache = state.retained.lock().await;
     let (entries, bytes) = cache.usage();
-    encoded(Value::Object(std::collections::BTreeMap::from([
-        (
-            "keys".into(),
-            Value::Array(
-                cache
-                    .ordered()
-                    .map(|(key, _)| Value::String(key.into()))
-                    .collect(),
-            ),
-        ),
-        ("entries".into(), Value::Unsigned(entries as u64)),
-        ("retained_bytes".into(), Value::Unsigned(bytes as u64)),
-    ])))
+    encoded(&CacheKeysReport {
+        keys: cache.ordered().map(|(key, _)| key.into()).collect(),
+        entries: entries as u64,
+        retained_bytes: bytes as u64,
+    })
 }
 #[expect(
     deprecated,

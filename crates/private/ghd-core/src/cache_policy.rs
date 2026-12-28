@@ -1,7 +1,8 @@
 //! Explicit per-command freshness and narrowly scoped completed-run policy.
 
+use crate::json_codec::{self, ObjectReader};
 use crate::resource::ReadPlan;
-use kernal_api::json::{self, Value};
+use kernal_api::json::Value;
 use std::{collections::BTreeMap, io, time::Duration};
 
 #[derive(Default)]
@@ -31,9 +32,7 @@ impl Policy {
             if raw.len() > 4096 {
                 return Err(invalid());
             }
-            let Value::Object(values) = json::parse(raw.as_bytes()).map_err(|_| invalid())? else {
-                return Err(invalid());
-            };
+            let values = json_codec::parse_object(raw.as_bytes()).map_err(|_| invalid())?;
             if values.len() > 32 {
                 return Err(invalid());
             }
@@ -97,10 +96,10 @@ impl Policy {
         {
             return ordinary;
         }
-        let Ok(Value::Object(value)) = json::parse(body) else {
+        let Ok(value) = json_codec::parse_object(body) else {
             return ordinary;
         };
-        if value.get("status") == Some(&Value::String("completed".into())) {
+        if ObjectReader::from_map(&value).str("status") == Some("completed") {
             settled
         } else {
             ordinary

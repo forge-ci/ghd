@@ -10,13 +10,13 @@ step) both call, and what the PostToolUse/Stop hooks in
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ci._env import ChildEnv, EnvKey
 from ci.localrun.ci_lint_checkout import CiLintCheckoutError, ensure_ci_lint
 
 
@@ -63,8 +63,7 @@ def run_precheck(
     if title:
         cmd += ["--title", title]
 
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(checkout.path)
+    env = ChildEnv.inherit().set(EnvKey.PYTHONPATH, str(checkout.path)).build()
 
     start = time.monotonic()
     result = subprocess.run(

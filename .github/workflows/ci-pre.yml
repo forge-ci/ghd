@@ -47,6 +47,11 @@ on:
         required: false
         type: string
         default: ""
+      skip-dylint:
+        description: Whether local-attestation verification allows skipping dylint.
+        required: false
+        type: string
+        default: ""
     outputs:
       plan:
         description: Compact plan.json (ci_lint plan's `to_json_dict()`).
@@ -118,6 +123,27 @@ on:
           `--profile` CLI argument in `.github/workflows/ci.yml` binds to
           this directly.
         value: ${{ jobs.precheck.outputs.profile }}
+      run_fast:
+        description: '"true"/"false" -- flat gate for whether the fast lane should run (before default-branch reuse).'
+        value: ${{ jobs.precheck.outputs.run_fast }}
+      run_dylint:
+        description: '"true"/"false" -- flat gate for whether the dylint lane should run.'
+        value: ${{ jobs.precheck.outputs.run_dylint }}
+      run_platform_build:
+        description: '"true"/"false" -- flat gate for whether platform-build lanes remain.'
+        value: ${{ jobs.precheck.outputs.run_platform_build }}
+      run_release_verify:
+        description: '"true"/"false" -- flat gate for whether release-verify should run.'
+        value: ${{ jobs.precheck.outputs.run_release_verify }}
+      run_publish:
+        description: '"true"/"false" -- flat gate for whether mock publish should run.'
+        value: ${{ jobs.precheck.outputs.run_publish }}
+      run_perf:
+        description: '"true"/"false" -- flat gate for whether the perf lane should run.'
+        value: ${{ jobs.precheck.outputs.run_perf }}
+      run_init:
+        description: '"true"/"false" -- flat gate for whether the init lane should run.'
+        value: ${{ jobs.precheck.outputs.run_init }}
       cache_save:
         description: >-
           "true"/"false" = (plan.cache_mode == "write") -- round-4B. Every
@@ -173,6 +199,13 @@ jobs:
       dylint_reused: ${{ steps.plan.outputs.dylint_reused }}
       is-release: ${{ steps.release-profile.outputs.is-release }}
       profile: ${{ steps.release-profile.outputs.profile }}
+      run_fast: ${{ steps.release-profile.outputs.run_fast }}
+      run_dylint: ${{ steps.release-profile.outputs.run_dylint }}
+      run_platform_build: ${{ steps.release-profile.outputs.run_platform_build }}
+      run_release_verify: ${{ steps.release-profile.outputs.run_release_verify }}
+      run_publish: ${{ steps.release-profile.outputs.run_publish }}
+      run_perf: ${{ steps.release-profile.outputs.run_perf }}
+      run_init: ${{ steps.release-profile.outputs.run_init }}
       cache_save: ${{ steps.plan.outputs.cache_save }}
       cache_key_pr: ${{ steps.plan.outputs.cache_key_pr }}
     steps:
@@ -225,6 +258,12 @@ jobs:
         id: release-profile
         env:
           PLAN_JSON: ${{ steps.plan.outputs.plan }}
+          PLATFORM_LANES_TODO_JSON: ${{ steps.plan.outputs.platform_lanes_todo_json }}
+          SUITES_JSON: ${{ steps.plan.outputs.suites_json }}
+          FAST_SUITES_JSON: ${{ steps.plan.outputs.fast_suites_json }}
+          FAST_REUSED: ${{ steps.plan.outputs.fast_reused }}
+          DYLINT_REUSED: ${{ steps.plan.outputs.dylint_reused }}
+          SKIP_DYLINT: ${{ inputs.skip-dylint }}
         run: python3 ci/plan_profile.py
 
   # zackees/ci.yml#23 §3/§4: the cache janitor runs on EVERY push, schedule,

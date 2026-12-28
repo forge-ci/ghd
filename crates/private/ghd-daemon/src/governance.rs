@@ -3,6 +3,7 @@
 use ghd_core::{
     governor::Refusal,
     governor_ledger::{Ledger, Reservation},
+    json_codec::{ObjectWriter, ToJsonValue},
 };
 use kernal_api::{
     async_engine::{self, Semaphore, SemaphorePermit},
@@ -29,7 +30,7 @@ pub(crate) enum Event {
     Throttled,
 }
 #[derive(Clone, Default)]
-struct Counts {
+pub(crate) struct Counts {
     values: [u64; 8],
 }
 impl Counts {
@@ -37,23 +38,53 @@ impl Counts {
         let value = &mut self.values[event as usize];
         *value = value.saturating_add(1);
     }
-    fn json(&self) -> Value {
-        Value::Object(
-            [
-                "requests",
-                "cache_hits",
-                "http_dispatches",
-                "gh_dispatches",
-                "refused",
-                "revalidated",
-                "uncertain",
-                "throttled",
-            ]
-            .into_iter()
-            .zip(self.values)
-            .map(|(name, value)| (name.into(), Value::Unsigned(value)))
-            .collect(),
-        )
+}
+impl ToJsonValue for Counts {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_u64("requests", self.values[0])
+            .field_u64("cache_hits", self.values[1])
+            .field_u64("http_dispatches", self.values[2])
+            .field_u64("gh_dispatches", self.values[3])
+            .field_u64("refused", self.values[4])
+            .field_u64("revalidated", self.values[5])
+            .field_u64("uncertain", self.values[6])
+            .field_u64("throttled", self.values[7])
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GovernorBudgetStats {
+    remaining_estimate: u64,
+    reset: u64,
+}
+
+impl ToJsonValue for GovernorBudgetStats {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_u64("remaining_estimate", self.remaining_estimate)
+            .field_u64("reset", self.reset)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct GovernorStats {
+    totals: Counts,
+    callers: BTreeMap<String, Counts>,
+    blocked_until: u64,
+    budgets: BTreeMap<String, GovernorBudgetStats>,
+}
+
+impl ToJsonValue for GovernorStats {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_struct("totals", &self.totals)
+            .field_struct_map("callers", &self.callers)
+            .field_u64("blocked_until", self.blocked_until)
+            .field_struct_map("budgets", &self.budgets)
+            .finish()
     }
 }
 
@@ -189,48 +220,30 @@ impl Control {
         result
     }
 
-    pub(crate) fn stats(&self) -> io::Result<Value> {
+    pub(crate) fn stats(&self) -> io::Result<GovernorStats> {
         let metrics = self
             .metrics
             .lock()
             .map_err(|_| io::Error::other("governor metrics poisoned"))?;
         let state = self.ledger.snapshot()?;
-        let mut out = BTreeMap::from([
-            ("totals".into(), metrics.0.json()),
-            (
-                "callers".into(),
-                Value::Object(
-                    metrics
-                        .1
-                        .iter()
-                        .map(|(who, counts)| (who.clone(), counts.json()))
-                        .collect(),
-                ),
-            ),
-            ("blocked_until".into(), Value::Unsigned(state.blocked_until)),
-        ]);
-        out.insert(
-            "budgets".into(),
-            Value::Object(
-                state
-                    .buckets
-                    .into_iter()
-                    .map(|(name, budget)| {
-                        (
-                            name,
-                            Value::Object(BTreeMap::from([
-                                (
-                                    "remaining_estimate".into(),
-                                    Value::Unsigned(budget.remaining),
-                                ),
-                                ("reset".into(), Value::Unsigned(budget.reset)),
-                            ])),
-                        )
-                    })
-                    .collect(),
-            ),
-        );
-        Ok(Value::Object(out))
+        Ok(GovernorStats {
+            totals: metrics.0.clone(),
+            callers: metrics.1.clone(),
+            blocked_until: state.blocked_until,
+            budgets: state
+                .buckets
+                .into_iter()
+                .map(|(name, budget)| {
+                    (
+                        name,
+                        GovernorBudgetStats {
+                            remaining_estimate: budget.remaining,
+                            reset: budget.reset,
+                        },
+                    )
+                })
+                .collect(),
+        })
     }
 }
 

@@ -2,6 +2,7 @@
 
 use super::server::{State, new_token};
 use ghd_core::{
+    env::{EnvKey, SpawnSpecEnvExt},
     proto::{GhReadRequest, GhReadResponse},
     resource::ReadPlan,
 };
@@ -95,6 +96,27 @@ pub async fn render(
     })
 }
 
+const INHERITED_RENDER_KEYS: &[EnvKey] = &[
+    EnvKey::Path,
+    EnvKey::Pathext,
+    EnvKey::Systemroot,
+    EnvKey::Windir,
+    EnvKey::Comspec,
+    EnvKey::Tmp,
+    EnvKey::Temp,
+    EnvKey::Tmpdir,
+    EnvKey::LdLibraryPath,
+    EnvKey::DyldLibraryPath,
+];
+
+const FORWARDED_LOCALE_KEYS: &[EnvKey] = &[
+    EnvKey::Lang,
+    EnvKey::LcAll,
+    EnvKey::LcCtype,
+    EnvKey::LcTime,
+    EnvKey::Tz,
+];
+
 fn render_spec(
     request: &GhReadRequest,
     directory: &std::path::Path,
@@ -106,40 +128,27 @@ fn render_spec(
         .clear_env(true)
         .current_dir(directory)
         .stdin(StreamMode::Null)
-        .kill_when_owner_dies(true);
-    for name in [
-        "PATH",
-        "PATHEXT",
-        "SYSTEMROOT",
-        "WINDIR",
-        "COMSPEC",
-        "TMP",
-        "TEMP",
-        "TMPDIR",
-        "LD_LIBRARY_PATH",
-        "DYLD_LIBRARY_PATH",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            spec = spec.env(name, value);
-        }
-    }
+        .kill_when_owner_dies(true)
+        .with_inherited_env_keys(INHERITED_RENDER_KEYS);
     for variable in &request.environment {
-        if ["LANG", "LC_ALL", "LC_CTYPE", "LC_TIME", "TZ"].contains(&variable.name.as_str()) {
-            spec = spec.env(&variable.name, &variable.value);
+        if let Some(key) = EnvKey::from_name(&variable.name)
+            && FORWARDED_LOCALE_KEYS.contains(&key)
+        {
+            spec = spec.with_env_key(key, &variable.value);
         }
     }
-    spec.env("GH_CONFIG_DIR", directory)
-        .env("GH_HOST", "127.0.0.1")
-        .env("GH_TOKEN", nonce)
-        .env("GITHUB_TOKEN", nonce)
-        .env("GH_ENTERPRISE_TOKEN", nonce)
-        .env("GITHUB_ENTERPRISE_TOKEN", nonce)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
-        .env("GHD_PASSTHROUGH", "1")
-        .env("HTTP_PROXY", "http://127.0.0.1:0")
-        .env("HTTPS_PROXY", "http://127.0.0.1:0")
-        .env("ALL_PROXY", "http://127.0.0.1:0")
-        .env("NO_PROXY", "127.0.0.1,localhost")
+    spec.with_env_key(EnvKey::GhConfigDir, directory)
+        .with_env_key(EnvKey::GhHost, "127.0.0.1")
+        .with_env_key(EnvKey::GhToken, nonce)
+        .with_env_key(EnvKey::GithubToken, nonce)
+        .with_env_key(EnvKey::GhEnterpriseToken, nonce)
+        .with_env_key(EnvKey::GithubEnterpriseToken, nonce)
+        .with_env_key(EnvKey::GhPromptDisabled, "1")
+        .with_env_key(EnvKey::GhNoUpdateNotifier, "1")
+        .with_env_key(EnvKey::GhNoExtensionUpdateNotifier, "1")
+        .with_env_key(EnvKey::GhdPassthrough, "1")
+        .with_env_key(EnvKey::HttpProxy, "http://127.0.0.1:0")
+        .with_env_key(EnvKey::HttpsProxy, "http://127.0.0.1:0")
+        .with_env_key(EnvKey::AllProxy, "http://127.0.0.1:0")
+        .with_env_key(EnvKey::NoProxy, "127.0.0.1,localhost")
 }

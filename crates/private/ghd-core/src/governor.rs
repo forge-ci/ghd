@@ -1,6 +1,6 @@
 //! Budget floors and provider cooldowns, evaluated against an explicit clock.
 
-use kernal_api::json::{self, Value};
+use crate::json_codec::{self, ObjectReader};
 use prost::Message;
 use std::{collections::BTreeMap, io, time::UNIX_EPOCH};
 
@@ -70,25 +70,27 @@ pub fn rest_category(endpoint: &str) -> &'static str {
 }
 
 fn graphql_limited(body: &[u8]) -> bool {
-    let Ok(Value::Object(top)) = json::parse(body) else {
+    let Ok(top_map) = json_codec::parse_object(body) else {
         return false;
     };
-    let Some(Value::Array(errors)) = top.get("errors") else {
+    let top = ObjectReader::from_map(&top_map);
+    let Some(errors) = top.array("errors") else {
         return false;
     };
     errors.iter().any(|error| {
-        let Value::Object(error) = error else {
+        let Some(error) = ObjectReader::from_value(error) else {
             return false;
         };
-        if error.get("type") == Some(&Value::String("RATE_LIMITED".into())) {
+        if error.str("type") == Some("RATE_LIMITED") {
             return true;
         }
-        if let Some(Value::Object(extensions)) = error.get("extensions")
-            && extensions.get("code") == Some(&Value::String("RATE_LIMITED".into()))
+        if error
+            .object("extensions")
+            .is_some_and(|extensions| extensions.str("code") == Some("RATE_LIMITED"))
         {
             return true;
         }
-        let Some(Value::String(message)) = error.get("message") else {
+        let Some(message) = error.str("message") else {
             return false;
         };
         let message = message.to_ascii_lowercase();
@@ -148,22 +150,17 @@ impl State {
     }
 
     pub fn observe_resources(&mut self, body: &[u8]) {
-        let Ok(Value::Object(top)) = json::parse(body) else {
+        let Ok(top_map) = json_codec::parse_object(body) else {
             return;
         };
-        let Some(Value::Object(resources)) = top.get("resources") else {
+        let Some(resources) = ObjectReader::from_map(&top_map).object("resources") else {
             return;
         };
-        for (name, value) in resources.iter().take(16) {
-            let Value::Object(value) = value else {
+        for (name, value) in resources.raw().iter().take(16) {
+            let Some(value) = ObjectReader::from_value(value) else {
                 continue;
             };
-            let number = |key| match value.get(key) {
-                Some(Value::Unsigned(value)) => Some(*value),
-                Some(Value::Signed(value)) => u64::try_from(*value).ok(),
-                _ => None,
-            };
-            if let (Some(remaining), Some(reset)) = (number("remaining"), number("reset")) {
+            if let (Some(remaining), Some(reset)) = (value.u64("remaining"), value.u64("reset")) {
                 self.observe_budget(name, remaining, reset);
             }
         }

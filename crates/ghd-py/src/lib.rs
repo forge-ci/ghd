@@ -85,8 +85,8 @@ fn snapshot(py: Python<'_>, args: Vec<String>) -> PyResult<SnapshotTuple> {
         .detach(|| {
             let spec = ghd::snapshot::parse(
                 &args,
-                std::env::var("GH_REPO").ok().as_deref(),
-                &std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".into()),
+                ghd::env::get_opt(ghd::env::EnvKey::GhRepo).as_deref(),
+                &ghd::env::get_opt(ghd::env::EnvKey::GhHost).unwrap_or_else(|| "github.com".into()),
             )?;
             ghd::snapshot::request(&spec)
         })

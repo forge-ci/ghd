@@ -1,9 +1,9 @@
 //! Actions collection translation for fields supplied by the collection itself.
 //! Workflow names/jobs require separate metadata and remain native gh reads.
 
+use ghd_core::json_codec::{self, ObjectReader, ObjectWriter};
 use ghd_core::resource::ReadPlan;
 use kernal_api::json::{self, Layout, Value};
-use std::collections::BTreeMap;
 use std::io;
 
 const FIELDS: &[(&str, &str)] = &[
@@ -130,20 +130,18 @@ pub fn included_response(output: &[u8]) -> io::Result<(u16, Option<String>, &[u8
 
 /// Match gh's Run.ExportData, including Go zero values for nullable fields.
 pub fn translate(body: &[u8]) -> io::Result<Vec<u8>> {
-    let Value::Object(root) = json::parse(body).map_err(io::Error::other)? else {
-        return Err(invalid("Actions collection must be an object"));
-    };
-    let Some(Value::Array(rows)) = root.get("workflow_runs") else {
-        return Err(invalid("Actions collection is missing workflow_runs"));
-    };
+    let root_map = json_codec::parse_object(body)
+        .map_err(|_| invalid("Actions collection must be an object"))?;
+    let rows = ObjectReader::from_map(&root_map)
+        .array("workflow_runs")
+        .ok_or_else(|| invalid("Actions collection is missing workflow_runs"))?;
     let mut translated = Vec::new();
     for row in rows.iter().take(100) {
-        let Value::Object(row) = row else {
-            return Err(invalid("Actions run must be an object"));
-        };
-        let mut out = BTreeMap::new();
+        let row = ObjectReader::from_value(row)
+            .ok_or_else(|| invalid("Actions run must be an object"))?;
+        let mut writer = ObjectWriter::new();
         for (name, wire) in FIELDS {
-            let value = row.get(*wire).unwrap_or(&Value::Null);
+            let value = row.get(wire).unwrap_or(&Value::Null);
             let numeric = matches!(
                 *name,
                 "databaseId" | "number" | "attempt" | "workflowDatabaseId"
@@ -160,9 +158,9 @@ pub fn translate(body: &[u8]) -> io::Result<Vec<u8>> {
                 }),
                 _ => return Err(invalid("Actions run field has an incompatible type")),
             };
-            out.insert((*name).into(), value);
+            writer = writer.field_value(name, value);
         }
-        translated.push(Value::Object(out));
+        translated.push(writer.finish());
     }
     json::encode(&Value::Array(translated), Layout::Compact).map_err(io::Error::other)
 }

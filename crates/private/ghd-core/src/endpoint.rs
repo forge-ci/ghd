@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn identity_child() {
-        if std::env::var_os("GHD_IDENTITY_TEST").is_some() {
+        if crate::env::is_set(crate::env::EnvKey::GhdIdentityTest) {
             println!(
                 "GHD_TEST_PATH={}",
                 state_dir().expect("state directory").display()
@@ -102,12 +102,13 @@ mod tests {
     }
 
     fn child_path(host: &str, token: &str) -> String {
+        use crate::env::{CommandEnvExt, EnvKey};
         let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
             .args(["--exact", "endpoint::tests::identity_child", "--nocapture"])
-            .env("GHD_IDENTITY_TEST", "1")
-            .env("GH_HOST", host)
-            .env("GH_TOKEN", token)
-            .env("GH_ENTERPRISE_TOKEN", token)
+            .env_key(EnvKey::GhdIdentityTest, "1")
+            .env_key(EnvKey::GhHost, host)
+            .env_key(EnvKey::GhToken, token)
+            .env_key(EnvKey::GhEnterpriseToken, token)
             .output()
             .expect("child test");
         assert!(output.status.success(), "child failed");

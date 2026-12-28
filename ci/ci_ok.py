@@ -22,38 +22,38 @@ the immutable PR base policy; this script does not decide skip eligibility.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import EnvKey, EnvSnapshot  # noqa: E402
 
 
-def _write_if_present(env_name: str, filename: str) -> Path | None:
-    """Write `$env_name`'s JSON to `$RUNNER_TEMP/<filename>` and return its
-    path, or None if the env var is unset/empty -- both `--reuse` and
-    `--event` are optional `ci_lint gate` flags (a push/schedule/dispatch
-    run still has a `reuse_json` output, but `github.event` may be small
-    or missing a `pull_request` key entirely on those events, which
-    `ci_lint gate`'s `--event` parsing already tolerates)."""
+def _write_if_present(snap: EnvSnapshot, key: EnvKey, filename: str) -> Path | None:
+    """Write `$key`'s JSON to `$RUNNER_TEMP/<filename>` and return its path."""
 
-    raw = os.environ.get(env_name)
+    raw = snap.get(key)
     if not raw:
         return None
     try:
         json.loads(raw)
     except json.JSONDecodeError as exc:
-        print(f"ci/ci_ok.py: {env_name} is not valid JSON: {exc}", file=sys.stderr)
+        print(f"ci/ci_ok.py: {key.value} is not valid JSON: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
-    path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / filename
+    runner_temp = snap.get_path(EnvKey.RUNNER_TEMP) or Path("/tmp")
+    path = runner_temp / filename
     path.write_text(raw, encoding="utf-8")
     return path
 
 
 def main() -> int:
-    plan_json = os.environ.get("CI_OK_PLAN_JSON")
-    needs_json = os.environ.get("CI_OK_NEEDS_JSON")
+    snap = EnvSnapshot.capture()
+    plan_json = snap.get(EnvKey.CI_OK_PLAN_JSON)
+    needs_json = snap.get(EnvKey.CI_OK_NEEDS_JSON)
     if not plan_json or not needs_json:
         print(
             "ci/ci_ok.py: CI_OK_PLAN_JSON and CI_OK_NEEDS_JSON must be set "
@@ -74,13 +74,14 @@ def main() -> int:
         )
         return 2
 
-    plan_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "ci-ok-plan.json"
-    needs_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "ci-ok-needs.json"
+    runner_temp = snap.get_path(EnvKey.RUNNER_TEMP) or Path("/tmp")
+    plan_path = runner_temp / "ci-ok-plan.json"
+    needs_path = runner_temp / "ci-ok-needs.json"
     plan_path.write_text(plan_json, encoding="utf-8")
     needs_path.write_text(needs_json, encoding="utf-8")
 
-    reuse_path = _write_if_present("CI_OK_REUSE_JSON", "ci-ok-reuse.json")
-    event_path = _write_if_present("CI_OK_EVENT_JSON", "ci-ok-event.json")
+    reuse_path = _write_if_present(snap, EnvKey.CI_OK_REUSE_JSON, "ci-ok-reuse.json")
+    event_path = _write_if_present(snap, EnvKey.CI_OK_EVENT_JSON, "ci-ok-event.json")
 
     cmd = [
         "python3",
@@ -106,7 +107,7 @@ def main() -> int:
     # runner-local file the workflow downloads, never an interpolated
     # expression. Absent (every PR run, and any run with no decision) simply
     # means no skip is credited.
-    db_reuse = os.environ.get("CI_OK_DEFAULT_BRANCH_REUSE", "").strip()
+    db_reuse = snap.get_str(EnvKey.CI_OK_DEFAULT_BRANCH_REUSE).strip()
     if db_reuse:
         if not Path(db_reuse).is_file():
             print(

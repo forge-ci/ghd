@@ -11,12 +11,16 @@ to exist locally.
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import EnvKey, EnvSnapshot  # noqa: E402
+
 WATCHED = ("Cargo.lock", "uv.lock", "rust-toolchain.toml")
 
 
@@ -42,9 +46,9 @@ def main() -> int:
         changed = bool(proc.stdout.strip())
 
     print(f"lockfile-changed: {changed} (watched: {', '.join(WATCHED)})")
-    gh_out = os.environ.get("GITHUB_OUTPUT")
-    if gh_out:
-        with open(gh_out, "a", encoding="utf-8") as fh:
+    gh_out = EnvSnapshot.capture().get_path(EnvKey.GITHUB_OUTPUT)
+    if gh_out is not None:
+        with gh_out.open("a", encoding="utf-8") as fh:
             fh.write(f"changed={'true' if changed else 'false'}\n")
     return 0
 

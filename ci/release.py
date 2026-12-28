@@ -30,7 +30,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
 import stat
@@ -41,6 +40,10 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import EnvKey, EnvSnapshot, isolated_soldr_env  # noqa: E402
 
 
 def _run(cmd: list[str]) -> int:
@@ -54,9 +57,7 @@ def _run_isolated_soldr(cmd: list[str]) -> int:
     rather than imported so this module stays a self-contained,
     stdlib-only script like every other `ci/*.py` orchestration module in
     this repo."""
-    env = {
-        k: v for k, v in os.environ.items() if not k.startswith(("SOLDR_", "ZCCACHE_"))
-    }
+    env = isolated_soldr_env()
     print(
         f"+ {' '.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)", flush=True
     )
@@ -82,9 +83,9 @@ def _make_executable(path: Path) -> None:
 
 
 def _write_outputs(**values: Path) -> None:
-    gh_out = os.environ.get("GITHUB_OUTPUT")
-    if gh_out:
-        with open(gh_out, "a", encoding="utf-8") as fh:
+    gh_out = EnvSnapshot.capture().get_path(EnvKey.GITHUB_OUTPUT)
+    if gh_out is not None:
+        with gh_out.open("a", encoding="utf-8") as fh:
             for key, value in values.items():
                 fh.write(f"{key.replace('_', '-')}={value}\n")
 

@@ -1,5 +1,6 @@
 //! Execute real gh with inherited streams and conservative write fencing.
 
+use crate::env::{self, CommandEnvExt, EnvKey};
 use crate::{coherence::Journal, platform};
 use std::fmt;
 use std::io;
@@ -51,21 +52,21 @@ pub fn classify(args: &[&str]) -> Kind {
 
 /// Shared real-gh lookup for passthrough and host-bound auth fallback.
 pub fn command() -> io::Result<Command> {
-    if std::env::var_os("GHD_PASSTHROUGH").is_some() || std::env::var_os("GHD_RELAYING").is_some() {
+    if env::is_set(EnvKey::GhdPassthrough) || env::is_set(EnvKey::GhdRelaying) {
         return Err(io::Error::other(
             "gh shim recursion detected; set GHD_GH_PATH to the real GitHub CLI",
         ));
     }
     let name = format!("gh{}", platform::host::exe_suffix());
-    let path = match std::env::var_os("GHD_GH_PATH").filter(|v| !v.is_empty()) {
+    let path = match env::get_os_non_empty(EnvKey::GhdGhPath) {
         Some(path) => PathBuf::from(path),
-        None if std::env::var_os("GHD_MANAGED_GH_DIR").is_some() => {
+        None if env::is_set(EnvKey::GhdManagedGhDir) => {
             crate::managed::selected_gh()?.ok_or_else(|| io::Error::other("managed gh missing"))?
         }
-        None => match std::env::var_os(crate::relay::REAL_GH_ENV).filter(|v| !v.is_empty()) {
+        None => match env::get_os_non_empty(EnvKey::GhdRealGh) {
             Some(path) => PathBuf::from(path),
             None => {
-                let candidates: Vec<_> = std::env::var_os("PATH")
+                let candidates: Vec<_> = env::get_os(EnvKey::Path)
                     .into_iter()
                     .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
                     .map(|dir| dir.join(&name))
@@ -97,7 +98,7 @@ pub fn command() -> io::Result<Command> {
         ));
     }
     let mut command = Command::new(path);
-    command.env("GHD_PASSTHROUGH", "1");
+    command.env_key(EnvKey::GhdPassthrough, "1");
     Ok(command)
 }
 

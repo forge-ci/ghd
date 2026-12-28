@@ -10,6 +10,7 @@
 //! - [`fs`]: the per-user state directory and owner-private file writes
 //! - [`process`]: launching the daemon detached from its caller
 
+pub mod env;
 pub mod fs;
 pub mod host;
 pub mod process;

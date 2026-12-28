@@ -3,11 +3,13 @@
 use crate::decisive;
 use crate::upstream::Upstream;
 use crate::watch_fallback::{FRESH_FOR, Fallback, SNAPSHOT_LIMIT};
+use ghd_core::env::{self, EnvKey};
+use ghd_core::json_codec;
 use ghd_core::proto::WaitRequest;
 use kernal_api::async_engine::{self, BiasedRace2, BroadcastSender, Mutex};
 use kernal_api::http::{self, Client, Request};
 use kernal_api::http_server::Response;
-use kernal_api::json::{self, Layout, Value};
+use kernal_api::json::{Layout, Value};
 use prost::Message;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -183,9 +185,7 @@ impl Signal {
             return Some((status, Snapshot::new()));
         }
         let bytes = response.into_bytes().await.ok()?;
-        let Value::Object(doc) = json::parse(&bytes).ok()? else {
-            return None;
-        };
+        let doc = json_codec::parse_object(&bytes).ok()?;
         Some((status, doc))
     }
 }
@@ -246,12 +246,11 @@ pub(crate) struct Watches {
 
 impl Watches {
     pub fn new(upstream: Arc<Upstream>) -> io::Result<Self> {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|path| !path.is_empty())
+        let config = env::get_os_non_empty(EnvKey::XdgConfigHome)
             .map(PathBuf::from)
             .or_else(|| kernal_api::platform::host::home_dir().map(|home| home.join(".config")))
             .map(|path| path.join("ghd"));
-        let token_file = std::env::var_os("GHD_SIGNAL_TOKEN_FILE")
+        let token_file = env::get_os(EnvKey::GhdSignalTokenFile)
             .map(PathBuf::from)
             .or_else(|| config.as_ref().map(|path| path.join("signal-reader.token")));
         let config_url =
@@ -310,7 +309,7 @@ impl Watches {
             Some("no_auth") => 412,
             _ => decisive::status(outcome).unwrap_or(408),
         };
-        match json::encode(&Value::Object(doc.as_ref().clone()), Layout::Compact) {
+        match json_codec::encode_map(doc.as_ref().clone(), Layout::Compact) {
             Ok(body) => Response::new(status, body).unwrap_or_default(),
             Err(_) => error(503, br#"{"error":"invalid_wait_response"}"#),
         }

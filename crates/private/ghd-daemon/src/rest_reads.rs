@@ -5,6 +5,7 @@ use crate::{
     server::{State, read_epoch},
 };
 use ghd_core::{
+    json_codec::{ObjectWriter, ToJsonValue},
     proto::{GhReadRequest, GhReadResponse},
     resource::ReadPlan,
 };
@@ -27,6 +28,51 @@ pub struct Entry {
     pub(crate) ttl: Duration,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RateLimitBudget {
+    pub used: Option<u64>,
+    pub remaining: Option<u64>,
+    pub limit: Option<u64>,
+    pub reset: Option<u64>,
+}
+
+impl ToJsonValue for RateLimitBudget {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_opt_u64("used", self.used)
+            .field_opt_u64("remaining", self.remaining)
+            .field_opt_u64("limit", self.limit)
+            .field_opt_u64("reset", self.reset)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RestStats {
+    pub http_operations: u64,
+    pub http_responses: u64,
+    pub served_fresh: u64,
+    pub revalidated_304: u64,
+    pub errors: u64,
+    pub rate_introspections: u64,
+    pub budget_samples_dropped: u64,
+    pub provider_budgets: BTreeMap<String, RateLimitBudget>,
+}
+
+impl RestStats {
+    pub fn write_fields(&self, writer: ObjectWriter) -> ObjectWriter {
+        writer
+            .field_u64("rest_http_operations", self.http_operations)
+            .field_u64("rest_http_responses", self.http_responses)
+            .field_u64("rest_served_fresh", self.served_fresh)
+            .field_u64("rest_304", self.revalidated_304)
+            .field_u64("rest_errors", self.errors)
+            .field_u64("rest_rate_introspections", self.rate_introspections)
+            .field_u64("rest_budget_samples_dropped", self.budget_samples_dropped)
+            .field_struct_map("rest_provider_budgets", &self.provider_budgets)
+    }
+}
+
 #[derive(Default)]
 pub struct Counters {
     operations: AtomicU64,
@@ -36,7 +82,7 @@ pub struct Counters {
     errors: AtomicU64,
     introspections: AtomicU64,
     dropped_samples: AtomicU64,
-    budgets: std::sync::Mutex<BTreeMap<String, Value>>,
+    budgets: std::sync::Mutex<BTreeMap<String, RateLimitBudget>>,
 }
 
 use ghd_core::governor::header;
@@ -53,13 +99,13 @@ impl Counters {
         {
             return Ok(());
         }
-        let mut sample = BTreeMap::new();
-        for name in ["used", "remaining", "limit", "reset"] {
-            let value = header(headers, &format!("x-ratelimit-{name}"))
-                .and_then(|v| v.parse::<u64>().ok())
-                .map_or(Value::Null, Value::Unsigned);
-            sample.insert(name.into(), value);
-        }
+        let parse_header = |name: &str| header(headers, name).and_then(|v| v.parse::<u64>().ok());
+        let sample = RateLimitBudget {
+            used: parse_header("x-ratelimit-used"),
+            remaining: parse_header("x-ratelimit-remaining"),
+            limit: parse_header("x-ratelimit-limit"),
+            reset: parse_header("x-ratelimit-reset"),
+        };
         let mut budgets = self
             .budgets
             .lock()
@@ -67,32 +113,26 @@ impl Counters {
         if budgets.len() >= 16 && !budgets.contains_key(resource) {
             self.dropped_samples.fetch_add(1, Ordering::Relaxed);
         } else {
-            budgets.insert(resource.into(), Value::Object(sample));
+            budgets.insert(resource.into(), sample);
         }
         Ok(())
     }
 
-    pub fn add_stats(&self, doc: &mut BTreeMap<String, Value>) -> io::Result<()> {
-        for (name, value) in [
-            ("rest_http_operations", &self.operations),
-            ("rest_http_responses", &self.responses),
-            ("rest_served_fresh", &self.fresh),
-            ("rest_304", &self.revalidated),
-            ("rest_errors", &self.errors),
-            ("rest_rate_introspections", &self.introspections),
-            ("rest_budget_samples_dropped", &self.dropped_samples),
-        ] {
-            doc.insert(name.into(), Value::Unsigned(value.load(Ordering::Relaxed)));
-        }
+    pub fn snapshot(&self) -> io::Result<RestStats> {
         let budgets = self
             .budgets
             .lock()
             .map_err(|_| io::Error::other("REST budget lock poisoned"))?;
-        doc.insert(
-            "rest_provider_budgets".into(),
-            Value::Object(budgets.clone()),
-        );
-        Ok(())
+        Ok(RestStats {
+            http_operations: self.operations.load(Ordering::Relaxed),
+            http_responses: self.responses.load(Ordering::Relaxed),
+            served_fresh: self.fresh.load(Ordering::Relaxed),
+            revalidated_304: self.revalidated.load(Ordering::Relaxed),
+            errors: self.errors.load(Ordering::Relaxed),
+            rate_introspections: self.introspections.load(Ordering::Relaxed),
+            budget_samples_dropped: self.dropped_samples.load(Ordering::Relaxed),
+            provider_budgets: budgets.clone(),
+        })
     }
 }
 
@@ -450,16 +490,10 @@ mod tests {
         counters
             .observe("X-RateLimit-Resource: core\nX-RateLimit-Used: 1\nX-RateLimit-Remaining: 99\n")
             .expect("observe");
-        let mut doc = BTreeMap::new();
-        counters.add_stats(&mut doc).expect("stats");
-        assert_eq!(doc["rest_http_operations"], Value::Unsigned(2));
-        assert_eq!(doc["rest_304"], Value::Unsigned(1));
-        let Value::Object(budgets) = &doc["rest_provider_budgets"] else {
-            panic!("budgets")
-        };
-        let Value::Object(core) = &budgets["core"] else {
-            panic!("core")
-        };
-        assert_eq!(core["used"], Value::Unsigned(1));
+        let stats = counters.snapshot().expect("stats");
+        assert_eq!(stats.http_operations, 2);
+        assert_eq!(stats.revalidated_304, 1);
+        assert_eq!(stats.provider_budgets["core"].used, Some(1));
+        assert_eq!(stats.provider_budgets["core"].remaining, Some(99));
     }
 }

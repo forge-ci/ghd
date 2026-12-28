@@ -1,27 +1,26 @@
 //! `ghd api graphql`: gh's `-f`/`-F` argument shape, sent to the daemon.
 
 use crate::client;
+use crate::env::{self, EnvKey};
+use crate::json_codec::{self, ObjectReader};
 use crate::proto::{GraphqlRequest, GraphqlResponse, GraphqlVariable};
-use kernal_api::json::{self, Value};
 use prost::Message;
 use std::io::{self, Read, Write};
 
 /// The message of the response's `errors`, if it has any.
 pub fn response_error(json_body: &[u8]) -> Option<String> {
-    let Ok(Value::Object(top)) = json::parse(json_body) else {
+    let Ok(top_map) = json_codec::parse_object(json_body) else {
         return Some(String::from_utf8_lossy(json_body).into_owned());
     };
-    let Value::Array(errors) = top.get("errors")? else {
-        return None;
-    };
+    let top = ObjectReader::from_map(&top_map);
+    let errors = top.array("errors")?;
     let messages: Vec<String> = errors
         .iter()
-        .map(|e| match e {
-            Value::Object(m) => match m.get("message") {
-                Some(Value::String(s)) => s.clone(),
-                _ => "error".to_string(),
-            },
-            _ => "error".to_string(),
+        .map(|e| {
+            ObjectReader::from_value(e)
+                .and_then(|m| m.str("message"))
+                .unwrap_or("error")
+                .to_string()
         })
         .collect();
     (!messages.is_empty()).then(|| messages.join("; "))
@@ -105,7 +104,7 @@ pub fn run(args: &[&str]) -> io::Result<()> {
         }
     })?;
     let reply = request_reply(&request)?;
-    if std::env::var_os("GHD_DEBUG").is_some() {
+    if env::is_set(EnvKey::GhdDebug) {
         io::stderr().write_all(format!("ghd: {}\n", reply.source).as_bytes())?;
     }
     io::stdout().lock().write_all(&reply.json)?;

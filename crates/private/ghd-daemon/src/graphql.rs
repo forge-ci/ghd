@@ -6,10 +6,30 @@
 //! mutation always goes upstream and empties the query cache, so no read
 //! issued after a write sees a pre-write answer.
 
+use ghd_core::json_codec::{self, ObjectWriter, ToJsonValue};
 pub use ghd_core::operation::{Operation, classify};
 use ghd_core::proto::GraphqlVariable;
-use kernal_api::json::{self, Layout, Value};
+use kernal_api::json::{Layout, Value};
 use std::collections::BTreeMap;
+
+struct GraphqlPayload<'a> {
+    query: &'a str,
+    operation_name: &'a str,
+    variables: BTreeMap<String, Value>,
+}
+
+impl ToJsonValue for GraphqlPayload<'_> {
+    fn to_json_value(&self) -> Value {
+        let mut writer = ObjectWriter::new().field_str("query", self.query);
+        if !self.operation_name.is_empty() {
+            writer = writer.field_str("operationName", self.operation_name);
+        }
+        if !self.variables.is_empty() {
+            writer = writer.field_value_map("variables", self.variables.clone());
+        }
+        writer.finish()
+    }
+}
 
 /// The JSON request body GitHub's `/graphql` takes. Also the cache key:
 /// the same query with the same variables encodes to the same bytes.
@@ -22,22 +42,16 @@ pub fn body_operation(
     variables: &[GraphqlVariable],
     operation_name: &str,
 ) -> Result<Vec<u8>, String> {
-    let mut doc = BTreeMap::new();
-    if !operation_name.is_empty() {
-        doc.insert(
-            "operationName".to_string(),
-            Value::String(operation_name.to_string()),
-        );
-    }
-    doc.insert("query".to_string(), Value::String(query.to_string()));
-    if !variables.is_empty() {
-        let vars = variables
-            .iter()
-            .map(|v| (v.name.clone(), value(v)))
-            .collect();
-        doc.insert("variables".to_string(), Value::Object(vars));
-    }
-    json::encode(&Value::Object(doc), Layout::Compact).map_err(|e| e.to_string())
+    let vars = variables
+        .iter()
+        .map(|v| (v.name.clone(), value(v)))
+        .collect();
+    let payload = GraphqlPayload {
+        query,
+        operation_name,
+        variables: vars,
+    };
+    json_codec::encode_struct(&payload, Layout::Compact).map_err(|e| e.to_string())
 }
 
 /// gh's `-F` typing: `true`, `false`, `null` and integers are JSON

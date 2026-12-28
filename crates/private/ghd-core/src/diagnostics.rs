@@ -1,19 +1,12 @@
 //! Conservative offline replay: exact request hashes, never inferred resources.
+use crate::json_codec::{self, ObjectReader, ObjectWriter, ToJsonValue};
 use kernal_api::json::{self, Value};
 use std::{
-    collections::BTreeMap,
     fs::File,
     io::{self, Read, Write},
 };
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid schema-v1 ledger input")
-}
-fn number(value: Option<&Value>) -> io::Result<u64> {
-    match value {
-        Some(Value::Unsigned(v)) => Ok(*v),
-        Some(Value::Signed(v)) if *v >= 0 => u64::try_from(*v).map_err(|_| invalid()),
-        _ => Err(invalid()),
-    }
 }
 pub fn redact(args: &[String]) -> Vec<String> {
     args.iter()
@@ -25,19 +18,57 @@ pub fn redact(args: &[String]) -> Vec<String> {
         })
         .collect()
 }
+
+#[derive(Clone, Debug)]
+pub struct ReplayReport {
+    pub schema: u64,
+    pub network_free: bool,
+    pub input_blake3: String,
+    pub ttl_ms: u64,
+    pub eligible_requests: u64,
+    pub excluded_requests: u64,
+    pub modeled_exact_key_hits: u64,
+    pub modeled_logical_origin_reads: u64,
+    pub observed_known_dispatches: u64,
+    pub unknown_dispatch_records: u64,
+    pub observed_total_dispatches: Option<u64>,
+    pub provider_points_saved: Option<u64>,
+    pub assumptions: String,
+}
+
+impl ToJsonValue for ReplayReport {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_u64("schema", self.schema)
+            .field_bool("network_free", self.network_free)
+            .field_str("input_blake3", &self.input_blake3)
+            .field_u64("ttl_ms", self.ttl_ms)
+            .field_u64("eligible_requests", self.eligible_requests)
+            .field_u64("excluded_requests", self.excluded_requests)
+            .field_u64("modeled_exact_key_hits", self.modeled_exact_key_hits)
+            .field_u64(
+                "modeled_logical_origin_reads",
+                self.modeled_logical_origin_reads,
+            )
+            .field_u64("observed_known_dispatches", self.observed_known_dispatches)
+            .field_u64("unknown_dispatch_records", self.unknown_dispatch_records)
+            .field_opt_u64("observed_total_dispatches", self.observed_total_dispatches)
+            .field_opt_u64("provider_points_saved", self.provider_points_saved)
+            .field_str("assumptions", &self.assumptions)
+            .finish()
+    }
+}
+
 pub fn replay(bytes: &[u8], ttl_ms: u64) -> io::Result<Value> {
     if bytes.len() > 16 * 1024 * 1024 || ttl_ms > 86400000 {
         return Err(invalid());
     }
-    let Value::Object(doc) = json::parse(bytes).map_err(|_| invalid())? else {
-        return Err(invalid());
-    };
-    if number(doc.get("schema"))? != 1 {
+    let doc_map = json_codec::parse_object(bytes).map_err(|_| invalid())?;
+    let doc = ObjectReader::from_map(&doc_map);
+    if doc.u64("schema").ok_or_else(invalid)? != 1 {
         return Err(invalid());
     }
-    let Some(Value::Array(entries)) = doc.get("entries") else {
-        return Err(invalid());
-    };
+    let entries = doc.array("entries").ok_or_else(invalid)?;
     if entries.len() > 4096 {
         return Err(invalid());
     }
@@ -45,71 +76,64 @@ pub fn replay(bytes: &[u8], ttl_ms: u64) -> io::Result<Value> {
     let (mut hits, mut eligible, mut observed, mut unknown, mut last) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
     for entry in entries {
-        let Value::Object(entry) = entry else {
-            return Err(invalid());
-        };
-        let at = number(entry.get("at_ms"))?;
+        let entry = ObjectReader::from_value(entry).ok_or_else(invalid)?;
+        let at = entry.u64("at_ms").ok_or_else(invalid)?;
         if at < last {
             return Err(invalid());
         }
         last = at;
-        let Some(Value::String(key)) = entry.get("key") else {
-            return Err(invalid());
-        };
+        let key = entry.str("key").ok_or_else(invalid)?;
         if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid());
         }
-        let Some(Value::String(source)) = entry.get("source") else {
-            return Err(invalid());
-        };
+        let source = entry.str("source").ok_or_else(invalid)?;
         if !matches!(
-            source.as_str(),
+            source,
             "hit" | "miss" | "coalesced" | "304" | "refused" | "stale" | "write"
         ) {
             return Err(invalid());
         }
         match entry.get("upstream_dispatches") {
             Some(Value::Null) => unknown += 1,
-            value => observed = observed.checked_add(number(value)?).ok_or_else(invalid)?,
+            _ => {
+                let dispatches = entry.u64("upstream_dispatches").ok_or_else(invalid)?;
+                observed = observed.checked_add(dispatches).ok_or_else(invalid)?;
+            }
         }
-        let Some(Value::String(kind)) = entry.get("operation_kind") else {
-            return Err(invalid());
-        };
-        let Some(Value::Bool(cache_eligible)) = entry.get("cache_eligible") else {
-            return Err(invalid());
-        };
-        if !matches!(kind.as_str(), "read" | "write" | "unknown")
-            || (*cache_eligible && kind != "read")
-        {
+        let kind = entry.str("operation_kind").ok_or_else(invalid)?;
+        let cache_eligible = entry.bool("cache_eligible").ok_or_else(invalid)?;
+        if !matches!(kind, "read" | "write" | "unknown") || (cache_eligible && kind != "read") {
             return Err(invalid());
         }
         if kind != "read" {
             cache.clear();
         }
-        if !cache_eligible || matches!(source.as_str(), "refused" | "stale" | "write") {
+        if !cache_eligible || matches!(source, "refused" | "stale" | "write") {
             continue;
         }
         eligible += 1;
         if cache.get(key).is_some_and(|expires| at < *expires) {
             hits += 1;
         } else {
-            cache.insert(key.clone(), at.saturating_add(ttl_ms), 128);
+            cache.insert(key.to_owned(), at.saturating_add(ttl_ms), 128);
         }
     }
-    let n = |v| Value::Unsigned(v);
-    Ok(Value::Object(BTreeMap::from([
-        ("schema".into(), n(1)), ("network_free".into(), Value::Bool(true)),
-        ("input_blake3".into(), Value::String(kernal_api::hash::blake3_bytes(bytes).to_hex())),
-        ("ttl_ms".into(), n(ttl_ms)), ("eligible_requests".into(), n(eligible)),
-        ("excluded_requests".into(), n(entries.len() as u64 - eligible)),
-        ("modeled_exact_key_hits".into(), n(hits)),
-        ("modeled_logical_origin_reads".into(), n(eligible - hits)),
-        ("observed_known_dispatches".into(), n(observed)),
-        ("unknown_dispatch_records".into(), n(unknown)),
-        ("observed_total_dispatches".into(), if unknown == 0 { n(observed) } else { Value::Null }),
-        ("provider_points_saved".into(), Value::Null),
-        ("assumptions".into(), Value::String("Model only: exact request hashes; completion-time order; supplied fixed TTL; no resource sharing, origin policy, unrecorded write epochs or provider point model; recorded writes clear modeled retention; bounded exported window may omit prior work.".into())),
-    ])))
+    let report = ReplayReport {
+        schema: 1,
+        network_free: true,
+        input_blake3: kernal_api::hash::blake3_bytes(bytes).to_hex(),
+        ttl_ms,
+        eligible_requests: eligible,
+        excluded_requests: entries.len() as u64 - eligible,
+        modeled_exact_key_hits: hits,
+        modeled_logical_origin_reads: eligible - hits,
+        observed_known_dispatches: observed,
+        unknown_dispatch_records: unknown,
+        observed_total_dispatches: (unknown == 0).then_some(observed),
+        provider_points_saved: None,
+        assumptions: "Model only: exact request hashes; completion-time order; supplied fixed TTL; no resource sharing, origin policy, unrecorded write epochs or provider point model; recorded writes clear modeled retention; bounded exported window may omit prior work.".into(),
+    };
+    Ok(report.to_json_value())
 }
 pub fn run(args: &[&str]) -> io::Result<()> {
     let [path, "--ttl", ttl] = args else {

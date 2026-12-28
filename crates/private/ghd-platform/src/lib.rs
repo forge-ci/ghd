@@ -26,8 +26,8 @@ use std::cfg_select;
 
 mod platform;
 
-/// The cfg-free facade for host names, private state and process operations.
-pub use platform::{fs, host, process};
+/// The cfg-free facade for host names, private state, typed platform env and process operations.
+pub use platform::{env, fs, host, process};
 
 cfg_select! {
     target_os = "windows" => {

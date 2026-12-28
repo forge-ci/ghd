@@ -1,8 +1,9 @@
 //! Explicit verified-tool publication and opt-in managed-gh discovery.
+use crate::env::{self, CommandEnvExt, EnvKey};
+use crate::json_codec::{self, ObjectReader, ObjectWriter, ToJsonValue};
 use crate::{durable, platform};
-use kernal_api::json::{self, Value};
+use kernal_api::json::{Layout, Value};
 use std::{
-    collections::BTreeMap,
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -16,12 +17,6 @@ fn invalid() -> io::Error {
         "invalid managed tool record or artifact",
     )
 }
-fn text<'a>(record: &'a BTreeMap<String, Value>, key: &str) -> io::Result<&'a str> {
-    match record.get(key) {
-        Some(Value::String(value)) => Ok(value),
-        _ => Err(invalid()),
-    }
-}
 fn digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -32,25 +27,81 @@ fn valid_kind(kind: &str) -> io::Result<()> {
         Err(invalid())
     }
 }
-fn record(root: &Path, kind: &str) -> io::Result<BTreeMap<String, Value>> {
+
+#[derive(Clone, Debug)]
+struct ToolRecord {
+    schema: u64,
+    kind: String,
+    version: String,
+    digest: String,
+    artifact_sha256: String,
+    binary_sha256: String,
+}
+
+impl ToolRecord {
+    fn from_bytes(bytes: &[u8], expected_kind: &str) -> io::Result<Self> {
+        let map = json_codec::parse_object(bytes)?;
+        let reader = ObjectReader::from_map(&map);
+        let schema = reader.u64("schema").ok_or_else(invalid)?;
+        if schema != 1 {
+            return Err(invalid());
+        }
+        let kind = reader.str("kind").ok_or_else(invalid)?;
+        let version = reader.str("version").ok_or_else(invalid)?;
+        let hash = reader.str("digest").ok_or_else(invalid)?;
+        let artifact_sha256 = reader.str("artifact_sha256").ok_or_else(invalid)?;
+        let binary_sha256 = reader.str("binary_sha256").ok_or_else(invalid)?;
+        if kind != expected_kind
+            || !digest(hash)
+            || !digest(binary_sha256)
+            || !digest(artifact_sha256)
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            schema,
+            kind: kind.into(),
+            version: version.into(),
+            digest: hash.into(),
+            artifact_sha256: artifact_sha256.into(),
+            binary_sha256: binary_sha256.into(),
+        })
+    }
+}
+
+impl ToJsonValue for ToolRecord {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .field_u64("schema", self.schema)
+            .field_str("kind", &self.kind)
+            .field_str("version", &self.version)
+            .field_str("digest", &self.digest)
+            .field_str("artifact_sha256", &self.artifact_sha256)
+            .field_str("binary_sha256", &self.binary_sha256)
+            .finish()
+    }
+}
+
+struct ToolStatus<'a> {
+    record: &'a ToolRecord,
+    installed: bool,
+    path: String,
+}
+
+impl ToJsonValue for ToolStatus<'_> {
+    fn to_json_value(&self) -> Value {
+        ObjectWriter::new()
+            .extend_from(self.record.to_json_value())
+            .field_bool("installed", self.installed)
+            .field_str("path", &self.path)
+            .finish()
+    }
+}
+
+fn record(root: &Path, kind: &str) -> io::Result<ToolRecord> {
     valid_kind(kind)?;
     let bytes = platform::fs::read_private_file(&root.join(format!("{kind}.json")), 4096)?;
-    let Value::Object(record) = json::parse(&bytes).map_err(io::Error::other)? else {
-        return Err(invalid());
-    };
-    if record.get("schema") != Some(&Value::Unsigned(1))
-        && record.get("schema") != Some(&Value::Signed(1))
-    {
-        return Err(invalid());
-    }
-    if text(&record, "kind")? != kind
-        || !digest(text(&record, "digest")?)
-        || !digest(text(&record, "binary_sha256")?)
-        || !digest(text(&record, "artifact_sha256")?)
-    {
-        return Err(invalid());
-    }
-    Ok(record)
+    ToolRecord::from_bytes(&bytes, kind)
 }
 fn binary(root: &Path, kind: &str, hash: &str) -> PathBuf {
     root.join("objects")
@@ -61,10 +112,9 @@ pub fn installed(root: &Path, kind: &str) -> io::Result<PathBuf> {
         return Err(invalid());
     }
     let record = record(root, kind)?;
-    let expected = text(&record, "digest")?;
-    let path = binary(root, kind, expected);
+    let path = binary(root, kind, &record.digest);
     let bytes = platform::fs::read_private_file(&path, MAX_BINARY)?;
-    if kernal_api::hash::blake3_bytes(&bytes).to_hex() != expected {
+    if kernal_api::hash::blake3_bytes(&bytes).to_hex() != record.digest {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "managed binary checksum mismatch",
@@ -76,7 +126,7 @@ pub fn installed(root: &Path, kind: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 pub fn selected_gh() -> io::Result<Option<PathBuf>> {
-    std::env::var_os("GHD_MANAGED_GH_DIR")
+    env::get_os(EnvKey::GhdManagedGhDir)
         .map(|root| installed(&PathBuf::from(root), "gh"))
         .transpose()
 }
@@ -169,7 +219,7 @@ fn publish(
         ));
     }
     let active = match record(root, kind) {
-        Ok(record) => Some(binary(root, kind, text(&record, "digest")?)),
+        Ok(record) => Some(binary(root, kind, &record.digest)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
@@ -195,23 +245,17 @@ fn publish(
     } else {
         fs::rename(&stage_binary, &target)?;
     }
-    let doc = Value::Object(BTreeMap::from([
-        ("schema".into(), Value::Unsigned(1)),
-        ("kind".into(), Value::String(kind.into())),
-        ("version".into(), Value::String(version.into())),
-        ("digest".into(), Value::String(hash)),
-        (
-            "artifact_sha256".into(),
-            Value::String(artifact.to_ascii_lowercase()),
-        ),
-        (
-            "binary_sha256".into(),
-            Value::String(sha256.to_ascii_lowercase()),
-        ),
-    ]));
+    let doc = ToolRecord {
+        schema: 1,
+        kind: kind.into(),
+        version: version.into(),
+        digest: hash,
+        artifact_sha256: artifact.to_ascii_lowercase(),
+        binary_sha256: sha256.to_ascii_lowercase(),
+    };
     platform::fs::write_private(
         &root.join(format!("{kind}.json")),
-        &json::encode(&doc, json::Layout::Compact).map_err(io::Error::other)?,
+        &json_codec::encode_struct(&doc, Layout::Compact)?,
     )?;
     staged.close()?;
     cleanup(root, kind, Some(&target))?;
@@ -249,9 +293,9 @@ fn delegate(root: &Path, words: &[&str]) -> io::Result<()> {
     let (lock, _) = durable::lock_directory(root)?;
     let path = installed(root, "ghd")?;
     let mut command = std::process::Command::new(&path);
-    command.args(words).env("GHD_EXE", &path);
-    if std::env::var_os("GHD_MANAGED_GH_DIR").is_none() && root.join("gh.json").try_exists()? {
-        command.env("GHD_MANAGED_GH_DIR", root);
+    command.args(words).env_key(EnvKey::GhdExe, &path);
+    if !env::is_set(EnvKey::GhdManagedGhDir) && root.join("gh.json").try_exists()? {
+        command.env_key(EnvKey::GhdManagedGhDir, root);
     }
     let mut child = command.spawn()?;
     drop(lock);
@@ -385,19 +429,16 @@ pub fn run(args: &[&str]) -> io::Result<()> {
             let root = Path::new(root);
             match installed(root, kind) {
                 Ok(path) => {
-                    let mut doc = record(root, kind)?;
-                    doc.insert("installed".into(), Value::Bool(true));
-                    doc.insert(
-                        "path".into(),
-                        Value::String(path.to_str().ok_or_else(invalid)?.into()),
-                    );
+                    let rec = record(root, kind)?;
+                    let status = ToolStatus {
+                        record: &rec,
+                        installed: true,
+                        path: path.to_str().ok_or_else(invalid)?.into(),
+                    };
                     println!(
                         "{}",
-                        String::from_utf8(
-                            json::encode(&Value::Object(doc), json::Layout::Compact)
-                                .map_err(io::Error::other)?
-                        )
-                        .map_err(io::Error::other)?
+                        String::from_utf8(json_codec::encode_struct(&status, Layout::Compact)?)
+                            .map_err(io::Error::other)?
                     );
                 }
                 Err(error)

@@ -70,7 +70,8 @@ known-first-party = ["ghd", "ci"]
 # GATE-020 (forge-ci/ci.yml#589/#603): Forge CI Python type-check configuration.
 [tool.basedpyright]
 typeCheckingMode = "basic"
-include = ["src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"]
+include = ["agent-plugin", "src", "tests", "ci", "action", "ci.py", "lint", "test", "install", "push"]
+exclude = ["**/__pycache__", "**/.venv", ".venv*", ".ci-lint", "target", "dist", "build", "dylints"]
 extraPaths = ["src", "."]
 
 # soldr drives a pinned maturin under the hood; this section is maturin's

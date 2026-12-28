@@ -39,12 +39,15 @@ does not duplicate.
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ci._env import EnvKey, EnvSnapshot, isolated_soldr_env  # noqa: E402
 
 
 def _run(cmd: list[str]) -> int:
@@ -67,9 +70,7 @@ def _run_isolated_soldr(cmd: list[str]) -> int:
     contending for the already-claimed one. RUSTUP_HOME/CARGO_HOME/
     RUSTUP_TOOLCHAIN stay -- those select the toolchain, not a broker
     root."""
-    env = {
-        k: v for k, v in os.environ.items() if not k.startswith(("SOLDR_", "ZCCACHE_"))
-    }
+    env = isolated_soldr_env()
     print(
         f"+ {' '.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)", flush=True
     )
@@ -169,9 +170,9 @@ def cmd_wheel_build(args: argparse.Namespace) -> int:
         return 1
     wheel_path = wheels[-1]
     print(f"wheel: {wheel_path}")
-    gh_out = os.environ.get("GITHUB_OUTPUT")
-    if gh_out:
-        with open(gh_out, "a", encoding="utf-8") as fh:
+    gh_out = EnvSnapshot.capture().get_path(EnvKey.GITHUB_OUTPUT)
+    if gh_out is not None:
+        with gh_out.open("a", encoding="utf-8") as fh:
             fh.write(f"wheel-path={wheel_path}\n")
     return 0
 
