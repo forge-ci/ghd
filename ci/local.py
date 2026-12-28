@@ -25,6 +25,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 # pylint: disable-next=wrong-import-position
+from ci.lint import main as run_lint  # noqa: E402
+
+# pylint: disable-next=wrong-import-position
 from ci.localrun.act_orchestrate import run_act  # noqa: E402
 
 # pylint: disable-next=wrong-import-position
@@ -33,6 +36,12 @@ from ci.localrun.precheck import run_precheck  # noqa: E402
 
 def _cmd_precheck(args: argparse.Namespace) -> int:
     return run_precheck(REPO_ROOT, title=args.title or "").exit_code
+
+
+def _cmd_lint(args: argparse.Namespace) -> int:
+    argv = ["--no-cache"] if args.no_cache else []
+    argv.extend(args.extra)
+    return run_lint(argv)
 
 
 def _cmd_act(args: argparse.Namespace) -> int:
@@ -58,6 +67,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--title", default=None, help="PR title to check tags against"
     )
     p_precheck.set_defaults(func=_cmd_precheck)
+
+    p_lint = sub.add_parser(
+        "lint",
+        help="run unified soldr lint with client-side zccache fp caching",
+    )
+    p_lint.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="bypass the client-side zccache fp fingerprint cache",
+    )
+    p_lint.add_argument(
+        "extra",
+        nargs=argparse.REMAINDER,
+        help="optional extra arguments forwarded to soldr lint --check",
+    )
+    p_lint.set_defaults(func=_cmd_lint)
 
     p_act = sub.add_parser(
         "act",

@@ -14,6 +14,6 @@
 # exact nightly instead of the auto-mapped one; this file must keep
 # matching it exactly, since a Dylint library only loads into a driver
 # built for its own nightly.
-channel = "nightly-2026-08-15"
+channel = "nightly-2026-11-13"
 components = ["llvm-tools-preview", "rust-src", "rustc-dev"]
 profile = "minimal"

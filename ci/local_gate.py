@@ -42,8 +42,7 @@ LINT_COMMANDS: tuple[tuple[str, ...], ...] = (
 )
 
 PY_STATIC_COMMANDS: tuple[tuple[str, ...], ...] = (
-    ("python3", "ci/gates/basedpyright.py"),
-    ("python3", "ci/gates/ruff.py"),
+    ("soldr", "lint", "python", "--check"),
 )
 
 

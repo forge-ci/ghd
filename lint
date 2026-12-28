@@ -2,34 +2,29 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Thin wrapper: route to the canonical CI dispatcher.
+"""Thin wrapper: route to the unified `ci/lint.py` (`soldr lint` + `zccache fp`).
 
-`./lint` is preserved as muscle memory; the actual implementation is
-`./ci.py fmt && ./ci.py clippy && ./ci.py ruff`. Anything new you'd want
-under `./lint` belongs as a gate under `ci/gates/`.
-
-A Python script (not bash) per zackees/ci.yml#6 round 1: every
-extensionless entry point in this repo, including `./ci.py` itself
-(forge-ci/ghd#15), is a
-`uv run --no-project --script` PEP 723 script.
+`./lint` is preserved as muscle memory; it delegates directly to `ci/lint.py`,
+which runs `soldr lint --check` with client-side `zccache fp` fingerprint
+caching (`--no-cache` bypasses the fingerprint cache).
 """
 
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
 
-def main() -> int:
-    for gate in ("fmt", "clippy", "ruff", "basedpyright"):
-        rc = subprocess.run(
-            [str(ROOT / "ci.py"), gate], cwd=ROOT, check=False
-        ).returncode
-        if rc != 0:
-            return rc
-    return 0
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    return subprocess.run(
+        [sys.executable, str(ROOT / "ci" / "lint.py"), *args],
+        cwd=ROOT,
+        check=False,
+    ).returncode
 
 
 if __name__ == "__main__":

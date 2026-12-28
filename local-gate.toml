@@ -25,11 +25,10 @@ tools = ["bosn", "docker", "uv", "python"]
 run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "lint"]
 tools = ["soldr", "uv", "python"]
 
-# Host Python static lint (GATE-020): basedpyright, ruff check (with I), and
-# ruff format --check.
+# Host Python static lint (GATE-020, forge-ci/ci.yml#775): via `soldr lint python --check`.
 [gate.lanes.py-static]
 run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "py-static"]
-tools = ["uv", "python"]
+tools = ["soldr", "uv", "python"]
 
 [gate.replay]
 repository = "forge-ci/ghd"

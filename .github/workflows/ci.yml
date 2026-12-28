@@ -446,7 +446,7 @@ jobs:
           # channel) has no catalogued Dylint driver asset; nightly-2026-08-15
           # does (zackees/clud's working _dylint.yml pattern). Must equal
           # dylints/platform_boundary/rust-toolchain.toml's channel exactly.
-          dylint-toolchain: "nightly-2026-08-15"
+          dylint-toolchain: "nightly-2026-11-13"
           # ci.yml#9 (setup-soldr v0.9.83+): setup-soldr itself prepares
           # rust-std for each cross target and keys the Dylint
           # foundation/output cache on the full target set, so
@@ -467,10 +467,10 @@ jobs:
           save-cache: ${{ needs.precheck.outputs.cache_save }}
           cache-suffix: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.cache_key_pr || '' }}
 
-      # Unified single-engine lint pass (RUST-034, GATE-020): runs rustfmt,
-      # Clippy + Dylint across every `[workspace.metadata.soldr].targets`
-      # triple, and `[workspace.metadata.soldr.lint].extra` (basedpyright,
-      # ruff check with I, ruff format --check).
+      # Unified single-engine lint pass (RUST-034, GATE-020, forge-ci/ci.yml#775):
+      # runs rustfmt, Clippy + Dylint across every `[workspace.metadata.soldr].targets`
+      # triple, and built-in Python lint (`python` step: basedpyright, ruff check
+      # with I, ruff format --check).
       - name: Install aarch64 Linux cross gcc (ring's C build)
         run: python3 ci/install_cross_gcc.py
 
