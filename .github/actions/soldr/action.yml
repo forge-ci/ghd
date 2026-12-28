@@ -196,10 +196,9 @@ runs:
   steps:
     - name: setup-soldr
       id: setup
-      # Pin to forge-ci/setup-soldr main (soldr 0.9.64 + #735-#753 Dell fast-paths)
-      # until the moving @v0 tag advances past 0.9.52 (which mismatched the Dell
-      # host's 0.9.64 broker and caused daemon disconnects).
-      uses: forge-ci/setup-soldr@77d2e8cf4712f3191eec44130e6d1e484980ea07 # v0 (forge-ci/setup-soldr#774 patched soldr default)
+      # Pin to forge-ci/setup-soldr v0 (soldr 0.9.70: built-in Python lint +
+      # basedpyright --with deps + Dell fast-paths).
+      uses: forge-ci/setup-soldr@5ec869715f2363846d7b35e6ed4340f6cb4caa5d # v0 (soldr 0.9.70)
       with:
         # No `version:` input (zackees/ci.yml#18, RUST-013): float on
         # setup-soldr's own latest-release resolution, matching pyproject.toml's

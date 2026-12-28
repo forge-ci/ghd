@@ -16,9 +16,9 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
-from email.message import Message
+from http.client import HTTPMessage
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, cast
+from typing import IO, cast
 from urllib.parse import urlsplit
 
 MAX_ARCHIVE = 128 * 1024 * 1024
@@ -31,10 +31,10 @@ class SecureRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(
         self,
         req: urllib.request.Request,
-        fp: BinaryIO,
+        fp: IO[bytes],
         code: int,
         msg: str,
-        headers: Message,
+        headers: HTTPMessage,
         newurl: str,
     ) -> urllib.request.Request | None:
         parsed = urlsplit(newurl)
@@ -43,7 +43,7 @@ class SecureRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def bounded(stream: BinaryIO, limit: int) -> bytes:
+def bounded(stream: IO[bytes], limit: int) -> bytes:
     data = stream.read(limit + 1)
     if len(data) > limit:
         raise ValueError("artifact exceeds bootstrap byte limit")

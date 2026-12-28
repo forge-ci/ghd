@@ -40,8 +40,7 @@ def test_lint_lane_runs_soldr_lint_and_python_lint_on_host() -> None:
         ["soldr", "lint", "rust", "--check", "--cross-dylint"],
     ]
     assert local_gate.lane_commands("py-static") == [
-        ["python3", "ci/gates/basedpyright.py"],
-        ["python3", "ci/gates/ruff.py"],
+        ["soldr", "lint", "python", "--check"],
     ]
     tools = _gate()["lanes"]["lint"]["tools"]
     assert "soldr" in tools

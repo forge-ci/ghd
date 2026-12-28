@@ -1,16 +1,4 @@
-"""`soldr cargo fmt --check` gate.
-
-Runs `soldr cargo fmt --all -- --check` against the Rust workspace. Does
-NOT write changes; failing is the signal to run `soldr cargo fmt --all`
-locally.
-
-This gate is fast (no compilation, no target/ writes), so it runs before
-the heavier clippy / build gates in `ci.py::GATE_ORDER`. Goes through
-`soldr` rather than bare `cargo` — see zackees/ci.yml#6 round 1 (`RUST-001`:
-compile-bearing/toolchain-bearing Rust CI must not bypass Soldr) — which
-also resolves the pinned `rust-toolchain.toml` channel instead of
-whatever `cargo` happens to be first on PATH.
-"""
+"""`soldr lint --check --only fmt` gate."""
 
 from __future__ import annotations
 
@@ -27,7 +15,7 @@ def run() -> int:
         print("soldr not on PATH; cannot run fmt gate", file=sys.stderr)
         return 1
     proc = subprocess.run(
-        ["soldr", "cargo", "fmt", "--all", "--", "--check"],
+        ["soldr", "lint", "--check", "--only", "fmt"],
         cwd=ROOT,
         check=False,
     )
