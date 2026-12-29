@@ -48,7 +48,13 @@ def _cli_path() -> str:
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [_cli_path(), *args], capture_output=True, text=True, timeout=30, check=False
+        [_cli_path(), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
     )
 
 

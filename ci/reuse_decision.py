@@ -29,6 +29,7 @@ policy of its own lives here.
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -67,7 +68,7 @@ def main() -> int:
         "--required-job",
         f"fast [{digest}]",
     ]
-    print(f"+ {' '.join(cmd)}", flush=True)
+    print(f"+ {shlex.join(cmd)}", flush=True)
     # reuse-check exits 0 for every "cannot prove" outcome (reuse=false) and
     # 2 only for a usage error, so a refusal to reuse never fails this job
     # and therefore never blocks the merge.

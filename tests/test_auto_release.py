@@ -3,14 +3,9 @@ release candidate, a publish, or nothing."""
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from ci.auto_release import (  # pylint: disable=wrong-import-position
+from ci.auto_release import (
     JobConclusion,
     ReleaseAction,
     WorkflowJobSummary,

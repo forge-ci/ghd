@@ -16,6 +16,7 @@ checkout's own root.
 from __future__ import annotations
 
 import argparse
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -30,7 +31,7 @@ from ci._env import isolated_soldr_env  # noqa: E402
 
 
 def _run(cmd: list[str], *, cwd: Path) -> int:
-    print(f"+ {' '.join(cmd)}  (cwd={cwd})", flush=True)
+    print(f"+ {shlex.join(cmd)}  (cwd={cwd})", flush=True)
     return subprocess.run(cmd, cwd=cwd, check=False).returncode
 
 
@@ -40,7 +41,7 @@ def _run_isolated_soldr(cmd: list[str], *, cwd: Path) -> int:
     `pyproject.toml` `requires = ["soldr>=0.9.26"]`), which must not
     contend with the outer job's own soldr broker."""
     env = isolated_soldr_env()
-    print(f"+ {' '.join(cmd)}  (cwd={cwd}, SOLDR_*/ZCCACHE_* stripped)", flush=True)
+    print(f"+ {shlex.join(cmd)}  (cwd={cwd}, SOLDR_*/ZCCACHE_* stripped)", flush=True)
     return subprocess.run(cmd, cwd=cwd, env=env, check=False).returncode
 
 

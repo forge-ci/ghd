@@ -114,7 +114,7 @@ bundle-bins = [{ bin = "ghd", package = "ghd-cli" }]
 minversion = "8.0"
 addopts = ["-ra", "--strict-markers"]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 # `integration` (tests/integration/) is registered so `--strict-markers`
 # doesn't error on it, and so it stays an OPT-IN suite: the `unit` suite
 # invocation runs `-m "not integration"`; the `integration` suite

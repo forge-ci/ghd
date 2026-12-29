@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import stat
 import subprocess
 import sys
@@ -300,7 +301,7 @@ def cmd_integration_test(args: argparse.Namespace) -> int:
         "faulthandler_timeout=60",
         "tests/integration",
     ]
-    print(f"+ {' '.join(cmd)}", flush=True)
+    print(f"+ {shlex.join(cmd)}", flush=True)
     return subprocess.run(cmd, cwd=ROOT, env=env, check=False).returncode
 
 

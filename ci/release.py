@@ -31,6 +31,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -47,7 +48,7 @@ from ci._env import EnvKey, EnvSnapshot, isolated_soldr_env  # noqa: E402
 
 
 def _run(cmd: list[str]) -> int:
-    print(f"+ {' '.join(cmd)}", flush=True)
+    print(f"+ {shlex.join(cmd)}", flush=True)
     return subprocess.run(cmd, cwd=ROOT, check=False).returncode
 
 
@@ -59,7 +60,8 @@ def _run_isolated_soldr(cmd: list[str]) -> int:
     this repo."""
     env = isolated_soldr_env()
     print(
-        f"+ {' '.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)", flush=True
+        f"+ {shlex.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)",
+        flush=True,
     )
     return subprocess.run(cmd, cwd=ROOT, env=env, check=False).returncode
 
@@ -205,7 +207,14 @@ def _max_glibc_version(elf_path: Path) -> tuple[int, int] | None:
     for argv in tool_argv_candidates:
         if shutil.which(argv[0]) is None:
             continue
-        proc = subprocess.run(argv, check=False, capture_output=True, text=True)
+        proc = subprocess.run(
+            argv,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         if proc.returncode == 0:
             output = proc.stdout
             tool_used = argv[0]

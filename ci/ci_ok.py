@@ -22,6 +22,7 @@ the immutable PR base policy; this script does not decide skip eligibility.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -117,7 +118,7 @@ def main() -> int:
             )
             return 2
         cmd += ["--default-branch-reuse", db_reuse]
-    print(f"+ {' '.join(cmd)}", flush=True)
+    print(f"+ {shlex.join(cmd)}", flush=True)
     proc = subprocess.run(cmd, cwd=ROOT, check=False)
     return proc.returncode
 
