@@ -149,10 +149,11 @@ selected by that title remains required; unsupported runners must fail
 rather than being reported as passed. Ordinary PRs retain their existing
 coverage and release validation remains the original full release workflow.
 
-The `dylint` job is also the remote lint job (fmt, clippy, ruff, pylint
-steps, then Dylint); its Dylint logic lives in `ci/dylint.py` (host + every
-declared cross target, one Linux job — `soldr dylint prepare --target T`
-then `soldr cargo dylint`, never a bare `cargo`/`cargo-dylint` call). The
+The `dylint` job is also the remote lint job (fmt, clippy, ruff, pyrighter,
+and cross-target Dylint); it delegates directly to
+`soldr lint rust --check --cross-dylint`, while `ci/dylint.py --print-cross-targets`
+resolves the declared cross targets from `ci.toml` for `setup-soldr`'s
+`dylint-targets` input. The
 `fast` job's logic lives in `ci/fast.py`. `.github/actions/soldr/` is the
 ONLY `zackees/setup-soldr` call site (`ci.toml`'s
 `[allow] setup-soldr.only-in`) — see its README before adding a lane that
