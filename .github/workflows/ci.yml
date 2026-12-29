@@ -70,7 +70,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
       - name: Verify local gate and decide per-job skips
@@ -79,6 +79,7 @@ jobs:
           PYTHONPATH: .ci-lint
         run: python3 -P -m ci_lint local-gate verify --repo . --trust --github-output
 
+  # ci-plan: ci/ci_plan.py::CiPlan
   precheck:
     needs: [verify, pool]
     uses: ./.github/workflows/ci-pre.yml
@@ -101,8 +102,13 @@ jobs:
     with:
       pool-unavailable: ${{ needs.pool.outputs.pool != 'true' }}
       pr-title: ${{ github.event.pull_request.title || '' }}
+      pr-number: ${{ github.event.pull_request.number || '' }}
       event-name: ${{ github.event_name }}
+      event-action: ${{ github.event.action || '' }}
+      git-ref: ${{ github.ref }}
+      git-sha: ${{ github.sha }}
       dispatch-sha: ${{ github.event.inputs.sha || '' }}
+      resume-from-run: ${{ github.event.inputs.resume_from_run || '' }}
       skip-dylint: ${{ needs.verify.outputs.skip_dylint }}
 
   # Round-4B (ci.yml#6 §6, "pre-prune before writing"). Writer flows only
@@ -115,7 +121,7 @@ jobs:
   cache-maint:
     name: cache-maint
     needs: [pool, precheck]
-    if: needs.precheck.outputs.cache_save == 'true'
+    if: ${{ fromJSON(needs.precheck.outputs.plan).cache_save }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
@@ -134,7 +140,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -173,7 +179,7 @@ jobs:
   # would pay back the saving many times over downstream.
   reuse-decision:
     name: reuse-decision
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: ${{ fromJSON(needs.precheck.outputs.plan).run_reuse_decision }}
     needs: [pool, precheck]
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -193,7 +199,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -203,7 +209,7 @@ jobs:
           PYTHONPATH: .ci-lint
           GITHUB_TOKEN: ${{ github.token }}
           # Via env, never interpolated into `run:` (script-injection rule).
-          FAST_DIGEST: ${{ fromJSON(needs.precheck.outputs.lane_digests_json).fast }}
+          FAST_DIGEST: ${{ fromJSON(needs.precheck.outputs.plan || '{}').fast_digest }}
         run: python3 ci/reuse_decision.py
 
       - name: Upload the reuse decision
@@ -232,17 +238,14 @@ jobs:
           fallback: ubuntu-24.04
 
   fast:
-    name: fast [${{ fromJSON(needs.precheck.outputs.lane_digests_json).fast }}]
+    name: fast [${{ fromJSON(needs.precheck.outputs.plan || '{}').fast_digest }}]
     needs: [precheck, cache-maint, reuse-decision, pool]
-    # `!cancelled() && !failure()`, not a bare default/`always()`: runs
-    # unless precheck or cache-maint actually FAILED (still skips if
-    # either was cancelled), but tolerates cache-maint's normal SKIP on
-    # every PR run (round-4B: cache-maint's own `if:` only fires on
-    # writer flows) -- the plain default `if:` (implicit `success()`)
-    # would otherwise skip `fast` on every PR too, since `success()` is
-    # false when any `needs:` entry is skipped, not just failed.
+    # `!cancelled() && needs.precheck.result == 'success' && ...`: runs
+    # unless precheck failed or was cancelled, while tolerating cache-maint's
+    # normal SKIP on PR runs and reuse-decision's skip on non-main-push runs.
+    # Uses `!= 'true'` as its own conjunct per GEN-021.
     # Tests/fast always run in CI (GATE-019): never skipped on client attestation.
-    if: ${{ !cancelled() && !failure() && format('{0}:{1}', needs.precheck.outputs.run_fast, needs.reuse-decision.outputs.reuse == 'true') == 'true:false' }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_fast && needs.reuse-decision.outputs.reuse != 'true' }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -269,7 +272,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -278,7 +281,7 @@ jobs:
         uses: ./.github/actions/soldr
         with:
           ci-tests: "true"
-          save-cache: ${{ needs.precheck.outputs.cache_save }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save }}
           cache-key-pr: ${{ needs.precheck.outputs.cache_key_pr }}
           # Round-4C (ci.yml#6 §6 D3): measured CORRECT (the edited crate
           # and its real dependents always still recompiled, identically
@@ -299,8 +302,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
-          save-cache: ${{ needs.precheck.outputs.cache_save }}
-          cache-suffix: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.cache_key_pr || '' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save }}
+          cache-suffix: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save && needs.precheck.outputs.cache_key_pr || '' }}
 
       # ── PR compile-delta cache (round-4C, ci.yml#6 §6; scoped to hosted
       # fallback runners per CACHE-042). On Dell self-hosted runners
@@ -310,19 +313,20 @@ jobs:
       # benefit and blow the job timeout.
       - name: Did Cargo.lock/uv.lock/rust-toolchain.toml change vs the parent commit?
         id: lockfile
-        if: github.event_name == 'pull_request' && needs.pool.outputs.pool != 'true'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_pr_compile_delta }}
         run: python3 ci/lockfile_changed.py
 
       - name: Compile-delta -- prep (base manifest + this generation's key)
         id: delta-prep
-        if: github.event_name == 'pull_request' && needs.pool.outputs.pool != 'true'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_pr_compile_delta }}
         env:
           PYTHONPATH: .ci-lint
-        run: python3 ci/cache_delta.py prep --repo . --family compile --platform linux-x64 --pr ${{ github.event.pull_request.number }} --base-key "${{ steps.setup-soldr.outputs.build-cache-key }}" --build-cache-path "${{ steps.setup-soldr.outputs.build-cache-path }}" --archive-path ${{ runner.temp }}/compile-delta.tar.gz --manifest-path ${{ runner.temp }}/compile-delta-base-manifest.json
+          PR_NUMBER: ${{ fromJSON(needs.precheck.outputs.plan || '{}').pr_number }}
+        run: python3 ci/cache_delta.py prep --repo . --family compile --platform linux-x64 --pr "$PR_NUMBER" --base-key "${{ steps.setup-soldr.outputs.build-cache-key }}" --build-cache-path "${{ steps.setup-soldr.outputs.build-cache-path }}" --archive-path ${{ runner.temp }}/compile-delta.tar.gz --manifest-path ${{ runner.temp }}/compile-delta-base-manifest.json
 
       - name: Restore compile delta (exact key, else by -b<base8>- prefix)
         id: restore-delta
-        if: github.event_name == 'pull_request' && needs.pool.outputs.pool != 'true'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_pr_compile_delta }}
         uses: ./.github/actions/cache
         with:
           mode: restore
@@ -333,7 +337,7 @@ jobs:
       - name: Compile-delta -- apply onto the restored base (before building)
         # The shared apply command owns missing/stale payload handling.
         # Run it on every hosted PR so both backends retain its explicit verdict.
-        if: github.event_name == 'pull_request' && needs.pool.outputs.pool != 'true'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_pr_compile_delta }}
         env:
           PYTHONPATH: .ci-lint
         run: python3 ci/cache_delta.py apply --build-cache-path "${{ steps.setup-soldr.outputs.build-cache-path }}" --delta-archive "${{ steps.delta-prep.outputs.delta-archive-path }}" --base-manifest "${{ steps.delta-prep.outputs.base-manifest-path }}"
@@ -362,7 +366,7 @@ jobs:
       # always run -- an un-mergeable `[no-test]` run still proves the
       # artifact builds.
       - name: Run Rust tests (unit suite, when selected)
-        if: contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'unit')
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_fast_unit }}
         run: python3 ci/fast.py rust-test
 
       # Unconditional (unlike the pytest run below): packaging and the
@@ -371,11 +375,11 @@ jobs:
         run: python3 ci/fast.py python-sync
 
       - name: Run Python tests (unit suite, when selected)
-        if: contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'unit')
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_fast_unit }}
         run: python3 ci/fast.py python-test --no-sync
 
       - name: Integration suite (ci.toml [suites].integration, when selected)
-        if: contains(fromJSON(needs.precheck.outputs.fast_suites_json), 'integration')
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_fast_integration }}
         run: python3 ci/fast.py integration-test
 
       - name: Build wheel (soldr wheel, bundles ghd-cli)
@@ -398,15 +402,16 @@ jobs:
 
       - name: Compile-delta -- pack + save-ok gate (CACHE-008)
         id: delta-gate
-        if: github.event_name == 'pull_request' && needs.pool.outputs.pool != 'true'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_pr_compile_delta }}
         env:
           PYTHONPATH: .ci-lint
-          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ fromJSON(needs.precheck.outputs.plan || '{}').pr_number }}
+          PR_TITLE: ${{ fromJSON(needs.precheck.outputs.plan || '{}').pr_title }}
           LOCKFILE_CHANGED: ${{ steps.lockfile.outputs.changed }}
-        run: python3 ci/cache_delta.py gate --repo . --family compile --platform linux-x64 --pr ${{ github.event.pull_request.number }} --flow pr --event pull_request --base-key "${{ steps.setup-soldr.outputs.build-cache-key }}" --build-cache-path "${{ steps.setup-soldr.outputs.build-cache-path }}" --base-manifest "${{ steps.delta-prep.outputs.base-manifest-path }}" --archive-path "${{ steps.delta-prep.outputs.delta-archive-path }}" --title "$PR_TITLE" --lockfile-changed "$LOCKFILE_CHANGED"
+        run: python3 ci/cache_delta.py gate --repo . --family compile --platform linux-x64 --pr "$PR_NUMBER" --flow pr --event pull_request --base-key "${{ steps.setup-soldr.outputs.build-cache-key }}" --build-cache-path "${{ steps.setup-soldr.outputs.build-cache-path }}" --base-manifest "${{ steps.delta-prep.outputs.base-manifest-path }}" --archive-path "${{ steps.delta-prep.outputs.delta-archive-path }}" --title "$PR_TITLE" --lockfile-changed "$LOCKFILE_CHANGED"
 
       - name: Save compile delta (this generation)
-        if: github.event_name == 'pull_request' && needs.pool.outputs.pool != 'true' && steps.delta-gate.outputs.should-save == 'true'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_pr_compile_delta && steps.delta-gate.outputs.should-save == 'true' }}
         uses: ./.github/actions/cache
         with:
           mode: save
@@ -414,17 +419,17 @@ jobs:
           path: ${{ steps.delta-prep.outputs.delta-archive-path }}
 
       - name: Compile-delta -- delete the previous generation (one survivor per PR)
-        if: github.event_name == 'pull_request' && needs.pool.outputs.pool != 'true' && steps.delta-gate.outputs.should-save == 'true'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_pr_compile_delta && steps.delta-gate.outputs.should-save == 'true' }}
         env:
           PYTHONPATH: .ci-lint
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 ci/cache_delta.py cleanup --previous-key "${{ steps.restore-delta.outputs.matched-key }}" --new-key "${{ steps.delta-prep.outputs.key }}"
 
   dylint:
-    name: dylint [${{ fromJSON(needs.precheck.outputs.lane_digests_json).dylint }}]
+    name: dylint [${{ fromJSON(needs.precheck.outputs.plan || '{}').dylint_digest }}]
     needs: [pool, verify, precheck, cache-maint]
-    # See `fast`'s identical condition comment above.
-    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_dylint == 'true' }}
+    # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_dylint }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
@@ -456,7 +461,7 @@ jobs:
           prebuild-deps: "none"
           verify-compile-cache: "warn"
           cache-key-suffix: "dylint"
-          save-cache: ${{ needs.precheck.outputs.cache_save }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save }}
           cache-key-pr: ${{ needs.precheck.outputs.cache_key_pr }}
           # Round-4C (ci.yml#6 §6 D3): see the `fast` job's Setup soldr
           # step for what this measured (correct, but not faster here).
@@ -465,8 +470,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
-          save-cache: ${{ needs.precheck.outputs.cache_save }}
-          cache-suffix: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.cache_key_pr || '' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save }}
+          cache-suffix: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save && needs.precheck.outputs.cache_key_pr || '' }}
 
       # Unified single-engine lint pass (RUST-034, GATE-020, forge-ci/ci.yml#775):
       # runs rustfmt, Clippy + Dylint across every `[workspace.metadata.soldr].targets`
@@ -493,10 +498,10 @@ jobs:
   # and wheel, all on Linux through Soldr; nothing here ever runs on the
   # target's own OS (zackees/ci.yml#6 §2/§3, D4).
   platform-build:
-    name: platform-build (${{ matrix.lane.id }}) (on ubuntu-24.04, soldr) [${{ fromJSON(needs.precheck.outputs.lane_digests_json)[format('platform:{0}', matrix.lane.id)] }}]
+    name: platform-build (${{ matrix.lane.id }}) (on ubuntu-24.04, soldr) [${{ fromJSON(needs.precheck.outputs.lane_digests_json || '{}')[format('platform:{0}', matrix.lane.id)] }}]
     needs: [pool, precheck, cache-maint]
-    # See `fast`'s identical condition comment above.
-    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_platform_build == 'true' }}
+    # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_platform_build }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
@@ -521,7 +526,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -536,24 +541,26 @@ jobs:
           # setup-soldr's own key digest already covers "profile" (issue
           # #6 §9's cache-strategy notes), so restoring against a
           # dev-profile key here is a natural miss, never a corrupt hit.
-          prebuild-deps-flags: ${{ needs.precheck.outputs.is-release == 'true' && '--release' || '' }}
+          prebuild-deps-flags: ${{ fromJSON(needs.precheck.outputs.plan || '{}').prebuild_deps_flags }}
           # Never saved for a release-profile compile: CACHE-004's budget
           # proof only accounts for one profile's worth of `deps`/
           # `compile` cardinality per platform (ci.toml [cache.family]).
           # This expression stays "plan"-shaped (CACHE-009) -- it always
-          # evaluates false when is-release, and otherwise is identical to
+          # evaluates false when is_release, and otherwise is identical to
           # every other job's plain cache_save passthrough.
-          save-cache: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.is-release != 'true' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache }}
           cache-key-pr: ${{ needs.precheck.outputs.cache_key_pr }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
-          save-cache: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.is-release != 'true' }}
-          cache-suffix: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.cache_key_pr || '' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache }}
+          cache-suffix: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache && needs.precheck.outputs.cache_key_pr || '' }}
 
       - name: Build + capture compiler-artifact JSON (cross target)
-        run: python3 ci/platform_build.py build-json --target ${{ matrix.lane.target }} --profile ${{ needs.precheck.outputs.profile }} --out ${{ runner.temp }}/cargo-messages.jsonl
+        env:
+          BUILD_PROFILE: ${{ fromJSON(needs.precheck.outputs.plan || '{}').profile }}
+        run: python3 ci/platform_build.py build-json --target ${{ matrix.lane.target }} --profile "$BUILD_PROFILE" --out ${{ runner.temp }}/cargo-messages.jsonl
 
       - name: ci_lint units (compile-unit discipline, RUST-011/RUST-012, cross target)
         env:
@@ -567,7 +574,9 @@ jobs:
 
       - name: Build wheel (soldr wheel --target, cross target)
         id: wheel-build
-        run: python3 ci/platform_build.py wheel-build --target ${{ matrix.lane.target }} --profile ${{ needs.precheck.outputs.profile }} --out dist/platform-${{ matrix.lane.id }}
+        env:
+          BUILD_PROFILE: ${{ fromJSON(needs.precheck.outputs.plan || '{}').profile }}
+        run: python3 ci/platform_build.py wheel-build --target ${{ matrix.lane.target }} --profile "$BUILD_PROFILE" --out dist/platform-${{ matrix.lane.id }}
 
       - name: ci_lint wheel check (PKG-003/004/005, static, cross target -- fail fast before upload)
         env:
@@ -592,23 +601,14 @@ jobs:
   # lane's OWN runner (native execution, D4) -- no Rust toolchain, no
   # `soldr`/`cargo` step anywhere in this job.
   platform-run:
-    name: platform-run (${{ matrix.lane.id }}) (native, prebuilt) [${{ fromJSON(needs.precheck.outputs.lane_digests_json)[format('platform:{0}', matrix.lane.id)] }}]
+    name: platform-run (${{ matrix.lane.id }}) (native, prebuilt) [${{ fromJSON(needs.precheck.outputs.lane_digests_json || '{}')[format('platform:{0}', matrix.lane.id)] }}]
     needs: [pool, precheck, platform-build]
-    # `!cancelled() && !failure() && ...`, not the bare comparison alone:
-    # observed empirically on a real run (36506934489, ci.yml#6 round-4B
-    # worker report) that a bare `needs.platform-build.result ==
-    # 'success'` -- with no explicit status-check function in the
-    # expression -- skipped `platform-run` even though `platform-build`
-    # had just succeeded, in the SAME run where `fast`/`dylint` were
-    # title-edit-reused (skipped). GitHub Actions auto-prepends
-    # `success()` to a job `if:` that contains no status-check function
-    # of its own, and `success()` is documented to fail when ANY job
-    # anywhere earlier in the run's dependency graph is not a `success`
-    # -- including a job this one doesn't directly `need:` at all
-    # (`cache-maint`, skipped on every PR run by design). Same fix as
-    # `fast`/`dylint`/`platform-build`'s identical-shaped conditions.
-    if: ${{ !cancelled() && !failure() && needs.platform-build.result == 'success' }}
-    runs-on: ${{ needs.precheck.outputs.is-release != 'true' && matrix.lane.runs_on == 'ubuntu-24.04' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || matrix.lane.runs_on }}
+    # `!cancelled() && needs.platform-build.result == 'success'` (3 ops):
+    # avoids GitHub Actions implicit `success()` poisoning from skipped
+    # transitive ancestors (`cache-maint`) while requiring platform-build
+    # (which already depends on pool + precheck) to have succeeded.
+    if: ${{ !cancelled() && needs.platform-build.result == 'success' }}
+    runs-on: ${{ !fromJSON(needs.precheck.outputs.plan || '{}').is_release && matrix.lane.runs_on == 'ubuntu-24.04' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || matrix.lane.runs_on }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -630,7 +630,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -643,8 +643,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
-          save-cache: ${{ needs.precheck.outputs.cache_save }}
-          cache-suffix: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.cache_key_pr || '' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save }}
+          cache-suffix: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save && needs.precheck.outputs.cache_key_pr || '' }}
 
       - name: Run every declared test binary directly (unit suite, when selected; no Rust toolchain)
         if: contains(matrix.lane.suites, 'unit')
@@ -683,7 +683,7 @@ jobs:
       # release/nightly run -- `release-verify` (`ci-lint release verify
       # --smoke smoke-results`) is the only consumer.
       - name: Upload release smoke result
-        if: needs.precheck.outputs.is-release == 'true'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').is_release }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-smoke-${{ matrix.lane.id }}
@@ -707,8 +707,8 @@ jobs:
   release-guard:
     name: release-guard
     needs: [precheck, cache-maint]
-    # See `fast`'s identical condition comment above (cache-maint tolerance).
-    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.is-release == 'true' }}
+    # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).is_release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -717,13 +717,13 @@ jobs:
       - name: Checkout exact candidate commit (fetch-depth 0 -- merge-base needs full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.sha || github.sha }}
+          ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
           fetch-depth: 0
 
       - name: Exact-SHA guard (issue #6 §3, ci.yml#4)
         env:
-          RELEASE_GUARD_EVENT: ${{ github.event_name }}
-          RELEASE_GUARD_SHA: ${{ github.event.inputs.sha || '' }}
+          RELEASE_GUARD_EVENT: ${{ fromJSON(needs.precheck.outputs.plan || '{}').event_name }}
+          RELEASE_GUARD_SHA: ${{ fromJSON(needs.precheck.outputs.plan || '{}').dispatch_sha }}
         run: python3 ci/release_guard.py
 
   # Round 5 (deliverable 2): the ONE platform `plan.platform_lanes` never
@@ -737,7 +737,7 @@ jobs:
   release-linux-x64:
     name: release-linux-x64
     needs: [precheck, cache-maint, release-guard]
-    if: ${{ !cancelled() && !failure() && needs.release-guard.result == 'success' }}
+    if: ${{ !cancelled() && needs.release-guard.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -748,14 +748,14 @@ jobs:
       - name: Checkout exact candidate commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.sha || github.sha }}
+          ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
 
       # The pinned checkout runs on both GitHub and Bosn → act2.
       - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -776,14 +776,14 @@ jobs:
           # Never saved -- see platform-build's identical note (CACHE-004
           # budget proof doesn't account for a second, release-profile
           # generation of `deps`/`compile`).
-          save-cache: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.is-release != 'true' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache }}
           cache-key-pr: ${{ needs.precheck.outputs.cache_key_pr }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
-          save-cache: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.is-release != 'true' }}
-          cache-suffix: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.cache_key_pr || '' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache }}
+          cache-suffix: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache && needs.precheck.outputs.cache_key_pr || '' }}
 
       - name: Build sdist (Soldr PEP 517 backend) + release wheel (soldr wheel --release, manylinux_2_17)
         id: release-build
@@ -842,7 +842,7 @@ jobs:
   release-musl-build:
     name: release-musl-build (${{ matrix.lane.id }})
     needs: [precheck, cache-maint, release-guard]
-    if: ${{ !cancelled() && !failure() && needs.release-guard.result == 'success' }}
+    if: ${{ !cancelled() && needs.release-guard.result == 'success' }}
     runs-on: ${{ matrix.lane.runs_on }}
     timeout-minutes: 25
     permissions:
@@ -865,13 +865,13 @@ jobs:
       - name: Checkout exact candidate commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.sha || github.sha }}
+          ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
 
       - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -923,7 +923,7 @@ jobs:
   release-musl-smoke:
     name: release-musl-smoke (${{ matrix.lane.id }})
     needs: [precheck, release-musl-build]
-    if: ${{ !cancelled() && !failure() && needs.release-musl-build.result == 'success' }}
+    if: ${{ !cancelled() && needs.release-musl-build.result == 'success' }}
     # NOT a job-level `container:` (tried first; reverted -- see commit
     # message): GitHub's own Node.js "externals" that every JS action
     # (`actions/checkout`, `actions/download-artifact`, ...) needs cannot
@@ -950,7 +950,7 @@ jobs:
       - name: Checkout exact candidate commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.sha || github.sha }}
+          ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
 
       - name: Download ${{ matrix.lane.id }} release dist (sdist + wheel)
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -979,7 +979,7 @@ jobs:
   release-verify:
     name: release-verify
     needs: [precheck, release-guard, release-linux-x64, platform-build, platform-run, release-musl-smoke]
-    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_release_verify == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_release_verify }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -993,13 +993,13 @@ jobs:
       - name: Checkout exact candidate commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.sha || github.sha }}
+          ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
 
       - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -1046,16 +1046,17 @@ jobs:
       # verify --resume` can refuse to publish rebuilt (non-reproducible)
       # bytes -- mimalloc-pprof#564/#565.
       - name: Download frozen manifest for resume (only if resume_from_run given)
-        if: ${{ github.event.inputs.resume_from_run != '' }}
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').has_resume_from_run }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download "${{ github.event.inputs.resume_from_run }}" --repo "${{ github.repository }}" --name release-dist-verified --dir frozen
+          RESUME_FROM_RUN: ${{ fromJSON(needs.precheck.outputs.plan || '{}').resume_from_run }}
+        run: gh run download "$RESUME_FROM_RUN" --repo "${{ github.repository }}" --name release-dist-verified --dir frozen
 
       - name: ci_lint release verify (PKG-006, REL-003, REL-004)
         env:
           PYTHONPATH: .ci-lint
-          RELEASE_SHA: ${{ github.event.inputs.sha || github.sha }}
-          RESUME_MANIFEST: ${{ github.event.inputs.resume_from_run != '' && 'frozen/release-manifest.json' || '' }}
+          RELEASE_SHA: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
+          RESUME_MANIFEST: ${{ fromJSON(needs.precheck.outputs.plan || '{}').resume_manifest }}
         run: python3 -m ci_lint release verify --repo . --dist dist --sha "$RELEASE_SHA" --smoke smoke-results --readback readback --resume "$RESUME_MANIFEST"
 
       - name: Upload verified release dist (wheels + sdist + release-manifest.json)
@@ -1082,7 +1083,7 @@ jobs:
   publish:
     name: publish
     needs: [precheck, release-verify]
-    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_publish == 'true' }}
+    if: ${{ !cancelled() && needs.release-verify.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_publish }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: pypi
@@ -1093,13 +1094,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.sha || github.sha }}
+          ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
 
       - name: Checkout ci-lint (forge-ci/ci.yml, pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -1121,7 +1122,7 @@ jobs:
   release-handoff:
     name: release-handoff
     needs: [precheck, release-verify, publish]
-    if: ${{ success() && github.event_name == 'workflow_dispatch' }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1131,7 +1132,7 @@ jobs:
       - name: Checkout exact candidate commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.sha }}
+          ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
           persist-credentials: false
 
       - name: Dispatch auto-release.yml for this verified candidate
@@ -1139,7 +1140,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          CANDIDATE_SHA: ${{ github.event.inputs.sha }}
+          CANDIDATE_SHA: ${{ fromJSON(needs.precheck.outputs.plan || '{}').dispatch_sha }}
         run: python3 ci/auto_release.py handoff
 
   # Job id MUST be exactly "perf" (ci_lint gate's required-job-id
@@ -1151,7 +1152,7 @@ jobs:
   perf:
     name: perf
     needs: [pool, precheck, cache-maint]
-    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_perf == 'true' }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_perf }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -1167,7 +1168,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -1178,14 +1179,14 @@ jobs:
           prebuild-deps-flags: "--release"
           cache-key-suffix: "perf"
           # Never saved -- see release-linux-x64's identical note.
-          save-cache: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.is-release != 'true' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache }}
           cache-key-pr: ${{ needs.precheck.outputs.cache_key_pr }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
-          save-cache: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.is-release != 'true' }}
-          cache-suffix: ${{ needs.precheck.outputs.cache_save == 'true' && needs.precheck.outputs.cache_key_pr || '' }}
+          save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache }}
+          cache-suffix: ${{ fromJSON(needs.precheck.outputs.plan || '{}').save_dev_cache && needs.precheck.outputs.cache_key_pr || '' }}
 
       - name: Run benchmark (CLI startup xN, PyO3 call xM; release profile)
         run: python3 ci/perf.py bench --wheel-dir ${{ runner.temp }}/perf-wheel --venv ${{ runner.temp }}/.venv-perf --python 3.11 --out ${{ runner.temp }}/perf-current.json
@@ -1219,7 +1220,7 @@ jobs:
   init:
     name: init
     needs: [pool, precheck, cache-maint]
-    if: ${{ !cancelled() && !failure() && needs.precheck.outputs.run_init == 'true' }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_init }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 25
     permissions:
@@ -1235,7 +1236,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -1296,7 +1297,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -1305,7 +1306,7 @@ jobs:
       # enough for an output. Only uploaded on a push to `main`, so on a
       # PR this download finds nothing and the gate simply credits no skip.
       - name: Download the reuse decision
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_reuse_decision }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: reuse-check
@@ -1313,11 +1314,11 @@ jobs:
       - name: Gate
         env:
           PYTHONPATH: .ci-lint
-          CI_OK_PLAN_JSON: ${{ needs.precheck.outputs.plan }}
+          CI_OK_PLAN_JSON: ${{ needs.precheck.outputs.ci_lint_plan }}
           CI_OK_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_OK_REUSE_JSON: ${{ needs.precheck.outputs.reuse_json }}
           CI_OK_EVENT_JSON: ${{ toJSON(github.event) }}
-          CI_OK_DEFAULT_BRANCH_REUSE: ${{ github.event_name == 'push' && format('{0}/reuse-check.json', github.workspace) || '' }}
+          CI_OK_DEFAULT_BRANCH_REUSE: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_reuse_decision && format('{0}/reuse-check.json', github.workspace) || '' }}
           # See the precheck job's own comment: read-only, required for
           # ci_lint gate --reuse's live verification.
           GITHUB_TOKEN: ${{ github.token }}
@@ -1327,8 +1328,8 @@ jobs:
   # merge_group, default-branch push, schedule, dispatch, and closed PRs.
   cache-janitor:
     name: cache-janitor
-    needs: [ci-ok, release-handoff, cache-maint]
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.action == 'closed') }}
+    needs: [precheck, ci-ok, release-handoff, cache-maint]
+    if: ${{ always() && !cancelled() && fromJSON(needs.precheck.outputs.plan || '{}').run_cache_janitor }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -1345,7 +1346,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 

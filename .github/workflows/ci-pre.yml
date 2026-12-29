@@ -38,12 +38,37 @@ on:
         required: false
         type: string
         default: ""
+      pr-number:
+        description: "The pull_request event's number (or \"\" for non-PR events)."
+        required: false
+        type: string
+        default: ""
       event-name:
         description: The caller's `github.event_name` (`ci_lint plan --event-name`).
         required: true
         type: string
+      event-action:
+        description: "The caller's `github.event.action`, or \"\" when absent."
+        required: false
+        type: string
+        default: ""
+      git-ref:
+        description: "The caller's `github.ref`."
+        required: false
+        type: string
+        default: ""
+      git-sha:
+        description: "The caller's `github.sha`."
+        required: false
+        type: string
+        default: ""
       dispatch-sha:
         description: "workflow_dispatch's `inputs.sha`, or \"\" for every other event."
+        required: false
+        type: string
+        default: ""
+      resume-from-run:
+        description: "workflow_dispatch's `inputs.resume_from_run`, or \"\" when absent."
         required: false
         type: string
         default: ""
@@ -54,34 +79,11 @@ on:
         default: ""
     outputs:
       plan:
-        description: Compact plan.json (ci_lint plan's `to_json_dict()`).
+        description: Frozen Stage-1 `CiPlan` JSON (`ci/ci_plan.py::CiPlan`, GEN-043f/GEN-043g).
         value: ${{ jobs.precheck.outputs.plan }}
-      platforms_json:
-        description: JSON array of selected platform ids.
-        value: ${{ jobs.precheck.outputs.platforms_json }}
-      cross_platforms_json:
-        description: JSON array of selected non-linux platform ids.
-        value: ${{ jobs.precheck.outputs.cross_platforms_json }}
-      suites_json:
-        description: JSON array of selected suite ids.
-        value: ${{ jobs.precheck.outputs.suites_json }}
-      dylint_targets_json:
-        description: JSON array of Dylint target platform ids.
-        value: ${{ jobs.precheck.outputs.dylint_targets_json }}
-      mergeable:
-        description: '"true"/"false" -- whether the current tag selection allows merging.'
-        value: ${{ jobs.precheck.outputs.mergeable }}
-      needs_platform_lanes:
-        description: '"true"/"false" -- whether this run needs the platform-build/platform-run matrix.'
-        value: ${{ jobs.precheck.outputs.needs_platform_lanes }}
-      platform_lanes_json:
-        description: >-
-          JSON array of every selected non-default-platform lane
-          ({id, target, runs_on, group, wheel, suites}) -- round-3A.
-        value: ${{ jobs.precheck.outputs.platform_lanes_json }}
-      fast_suites_json:
-        description: JSON array of the fast lane's resolved suite selection (round-3A).
-        value: ${{ jobs.precheck.outputs.fast_suites_json }}
+      ci_lint_plan:
+        description: Compact `ci_lint plan` JSON (`to_json_dict()`, consumed by `ci/ci_ok.py`).
+        value: ${{ jobs.precheck.outputs.ci_lint_plan }}
       lane_digests_json:
         description: >-
           JSON object, lane key ("fast"/"dylint"/"platform:<id>") -> 12-hex
@@ -97,62 +99,6 @@ on:
       platform_lanes_todo_json:
         description: platform_lanes minus every already-reused platform lane (round-3A).
         value: ${{ jobs.precheck.outputs.platform_lanes_todo_json }}
-      fast_reused:
-        description: '"true"/"false" -- whether the fast lane is a verified reuse candidate.'
-        value: ${{ jobs.precheck.outputs.fast_reused }}
-      dylint_reused:
-        description: '"true"/"false" -- whether the dylint lane is a verified reuse candidate.'
-        value: ${{ jobs.precheck.outputs.dylint_reused }}
-      is-release:
-        description: >-
-          "true"/"false" -- round 5: whether `plan.flow` is `release` or
-          `nightly` (the only two flows that build the full release-profile
-          wheel matrix -- ci.toml [flow.release]/[flow.nightly]). Derived by
-          `ci/plan_profile.py` from `plan.flow` (never re-derives flow
-          selection itself). Reused by `release-guard`, `release-linux-x64`,
-          and `platform-build`/`platform-run`'s profile selection instead of
-          repeating the `fromJSON(plan).flow == 'release' || ...` expression
-          at each call site.
-        value: ${{ jobs.precheck.outputs.is-release }}
-      profile:
-        description: >-
-          "release"/"dev" -- round 5: the plain string form of `is-release`
-          (never `is-release == 'true' && 'release' || 'dev'`, which
-          GEN-005's shell-budget scan flags textually inside a `run:`
-          line's own expression -- see ci/plan_profile.py). Every
-          `--profile` CLI argument in `.github/workflows/ci.yml` binds to
-          this directly.
-        value: ${{ jobs.precheck.outputs.profile }}
-      run_fast:
-        description: '"true"/"false" -- flat gate for whether the fast lane should run (before default-branch reuse).'
-        value: ${{ jobs.precheck.outputs.run_fast }}
-      run_dylint:
-        description: '"true"/"false" -- flat gate for whether the dylint lane should run.'
-        value: ${{ jobs.precheck.outputs.run_dylint }}
-      run_platform_build:
-        description: '"true"/"false" -- flat gate for whether platform-build lanes remain.'
-        value: ${{ jobs.precheck.outputs.run_platform_build }}
-      run_release_verify:
-        description: '"true"/"false" -- flat gate for whether release-verify should run.'
-        value: ${{ jobs.precheck.outputs.run_release_verify }}
-      run_publish:
-        description: '"true"/"false" -- flat gate for whether mock publish should run.'
-        value: ${{ jobs.precheck.outputs.run_publish }}
-      run_perf:
-        description: '"true"/"false" -- flat gate for whether the perf lane should run.'
-        value: ${{ jobs.precheck.outputs.run_perf }}
-      run_init:
-        description: '"true"/"false" -- flat gate for whether the init lane should run.'
-        value: ${{ jobs.precheck.outputs.run_init }}
-      cache_save:
-        description: >-
-          "true"/"false" = (plan.cache_mode == "write") -- round-4B. Every
-          writer-flow-only cache save (the setup-soldr wrapper's
-          `save-cache` passthrough, every `astral-sh/setup-uv`'s own
-          `save-cache`) binds to this instead of a literal, satisfying
-          `[allow].setup-soldr.require`/`[allow].setup-uv.require`'s
-          `"plan"` value (`CACHE-009`/`CACHE-003`).
-        value: ${{ jobs.precheck.outputs.cache_save }}
       cache_key_pr:
         description: >-
           "pr-<N>" on a pull_request run, "" elsewhere (zackees/ci.yml#23
@@ -177,36 +123,17 @@ jobs:
     # A `pull_request: closed` run exists only for `cache-janitor` below
     # (delete the closed PR's caches); nothing gets checked or planned.
     if: github.event.action != 'closed'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
     outputs:
-      plan: ${{ steps.plan.outputs.plan }}
-      platforms_json: ${{ steps.plan.outputs.platforms_json }}
-      cross_platforms_json: ${{ steps.plan.outputs.cross_platforms_json }}
-      suites_json: ${{ steps.plan.outputs.suites_json }}
-      dylint_targets_json: ${{ steps.plan.outputs.dylint_targets_json }}
-      mergeable: ${{ steps.plan.outputs.mergeable }}
-      needs_platform_lanes: ${{ steps.plan.outputs.needs_platform_lanes }}
-      platform_lanes_json: ${{ steps.plan.outputs.platform_lanes_json }}
-      fast_suites_json: ${{ steps.plan.outputs.fast_suites_json }}
+      plan: ${{ steps.ci-plan.outputs.plan }}
+      ci_lint_plan: ${{ steps.plan.outputs.plan }}
       lane_digests_json: ${{ steps.plan.outputs.lane_digests_json }}
       reuse_json: ${{ steps.plan.outputs.reuse_json }}
       platform_lanes_todo_json: ${{ steps.plan.outputs.platform_lanes_todo_json }}
-      fast_reused: ${{ steps.plan.outputs.fast_reused }}
-      dylint_reused: ${{ steps.plan.outputs.dylint_reused }}
-      is-release: ${{ steps.release-profile.outputs.is-release }}
-      profile: ${{ steps.release-profile.outputs.profile }}
-      run_fast: ${{ steps.release-profile.outputs.run_fast }}
-      run_dylint: ${{ steps.release-profile.outputs.run_dylint }}
-      run_platform_build: ${{ steps.release-profile.outputs.run_platform_build }}
-      run_release_verify: ${{ steps.release-profile.outputs.run_release_verify }}
-      run_publish: ${{ steps.release-profile.outputs.run_publish }}
-      run_perf: ${{ steps.release-profile.outputs.run_perf }}
-      run_init: ${{ steps.release-profile.outputs.run_init }}
-      cache_save: ${{ steps.plan.outputs.cache_save }}
       cache_key_pr: ${{ steps.plan.outputs.cache_key_pr }}
     steps:
       - name: Checkout
@@ -220,7 +147,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -254,20 +181,31 @@ jobs:
         # also sets `GITHUB_EVENT_PATH`, per zackees/ci.yml#6 round-4B).
         run: python3 -m ci_lint plan --repo . --event-name "$EVENT_NAME" --title "$PR_TITLE" --sha "$DISPATCH_SHA" --event "$GITHUB_EVENT_PATH" --github-output --reuse
 
-      # Round 5 (zackees/ci.yml#6 deliverable 2): a repo-local derived
-      # output, not a ci_lint one -- see ci/plan_profile.py's docstring for
-      # why this stays a template-side script rather than a planner change.
-      - name: Derive release-profile flag (round 5)
-        id: release-profile
+      # Stage-1 typed CI plan (`ci/ci_plan.py::CiPlan`, GEN-043f/GEN-043g):
+      # projects raw event/ref/input context and `ci_lint plan` outputs into one
+      # frozen JSON dataclass consumed by `.github/workflows/ci.yml`.
+      - name: Compute typed CI plan (GEN-043f / GEN-043g)
+        id: ci-plan
         env:
           PLAN_JSON: ${{ steps.plan.outputs.plan }}
+          CACHE_SAVE: ${{ steps.plan.outputs.cache_save }}
+          LANE_DIGESTS_JSON: ${{ steps.plan.outputs.lane_digests_json }}
           PLATFORM_LANES_TODO_JSON: ${{ steps.plan.outputs.platform_lanes_todo_json }}
           SUITES_JSON: ${{ steps.plan.outputs.suites_json }}
           FAST_SUITES_JSON: ${{ steps.plan.outputs.fast_suites_json }}
           FAST_REUSED: ${{ steps.plan.outputs.fast_reused }}
           DYLINT_REUSED: ${{ steps.plan.outputs.dylint_reused }}
           SKIP_DYLINT: ${{ inputs.skip-dylint }}
-        run: python3 ci/plan_profile.py
+          POOL_UNAVAILABLE: ${{ inputs.pool-unavailable }}
+          EVENT_NAME: ${{ inputs.event-name }}
+          EVENT_ACTION: ${{ inputs.event-action }}
+          GIT_REF: ${{ inputs.git-ref }}
+          GIT_SHA: ${{ inputs.git-sha }}
+          DISPATCH_SHA: ${{ inputs.dispatch-sha }}
+          RESUME_FROM_RUN: ${{ inputs.resume-from-run }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          PR_TITLE: ${{ inputs.pr-title }}
+        run: python3 -m ci.ci_plan
 
   # zackees/ci.yml#23 §3/§4: the cache janitor runs on EVERY push, schedule,
   # dispatch and closed PRs. Open same-repository PRs run the bounded trim
@@ -305,7 +243,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
@@ -349,7 +287,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9b4a79f6e37f49f4ac8e4df126127e19fcaeb848
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
