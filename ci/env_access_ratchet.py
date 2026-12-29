@@ -36,6 +36,11 @@ ADAPTERS = frozenset(
         "ci/_env.py",
     }
 )
+# Standalone self-copied scripts that cannot import `ci._env` at runtime keep
+# their raw env lookup confined to a single named typed-Enum adapter function.
+SCOPED_ADAPTER_FUNCTIONS: dict[str, frozenset[str]] = {
+    "agent-plugin/bootstrap.py": frozenset({"_env_get"}),
+}
 EXCLUDED_DIR_NAMES = {"target", ".venv", "__pycache__", ".ci-lint"}
 
 RUST_PROCESS_ENV_RE = re.compile(
@@ -166,7 +171,55 @@ def _collect_imports(
     return imported, module_aliases, fn_aliases, cls_aliases
 
 
-def python_count(source: str) -> int:
+def _in_scoped_adapter(
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    adapter_functions: frozenset[str],
+) -> bool:
+    if not adapter_functions:
+        return False
+    cur: ast.AST | None = parents.get(node)
+    while cur is not None:
+        if isinstance(cur, ast.FunctionDef) and cur.name in adapter_functions:
+            return isinstance(parents.get(cur), ast.Module)
+        cur = parents.get(cur)
+    return False
+
+
+def _is_raw_python_env_node(
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    imported: set[str],
+    module_aliases: set[str],
+    fn_aliases: set[str],
+    cls_aliases: set[str],
+) -> bool:
+    if (
+        isinstance(node, ast.Attribute)
+        and node.attr in PY_OS_ENV_NAMES
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "os"
+    ):
+        return True
+    if (
+        isinstance(node, ast.Name)
+        and node.id in imported
+        and isinstance(node.ctx, ast.Load)
+    ):
+        return True
+    if isinstance(node, ast.keyword) and node.arg == "env":
+        value = node.value
+        return not _is_adapter_expr(
+            value, module_aliases, fn_aliases, cls_aliases
+        ) and not _local_child_env(
+            value, parents, module_aliases, fn_aliases, cls_aliases
+        )
+    return False
+
+
+def python_count(
+    source: str, *, adapter_functions: frozenset[str] = frozenset()
+) -> int:
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -175,28 +228,14 @@ def python_count(source: str) -> int:
     parents = {
         child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
     }
-    found = 0
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Attribute)
-            and node.attr in PY_OS_ENV_NAMES
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "os"
-        ) or (
-            isinstance(node, ast.Name)
-            and node.id in imported
-            and isinstance(node.ctx, ast.Load)
-        ):
-            found += 1
-        elif isinstance(node, ast.keyword) and node.arg == "env":
-            value = node.value
-            if not _is_adapter_expr(
-                value, module_aliases, fn_aliases, cls_aliases
-            ) and not _local_child_env(
-                value, parents, module_aliases, fn_aliases, cls_aliases
-            ):
-                found += 1
-    return found
+    return sum(
+        1
+        for node in ast.walk(tree)
+        if not _in_scoped_adapter(node, parents, adapter_functions)
+        and _is_raw_python_env_node(
+            node, parents, imported, module_aliases, fn_aliases, cls_aliases
+        )
+    )
 
 
 def count(path: str, source: str | None) -> int:
@@ -206,7 +245,10 @@ def count(path: str, source: str | None) -> int:
     if suffix == ".rs":
         return rust_count(source)
     if suffix == ".py":
-        return python_count(source)
+        return python_count(
+            source,
+            adapter_functions=SCOPED_ADAPTER_FUNCTIONS.get(path, frozenset()),
+        )
     return 0
 
 

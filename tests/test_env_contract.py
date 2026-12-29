@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import sys
 from pathlib import Path
@@ -55,6 +56,25 @@ def test_docs_env_json_schema_and_python_sync() -> None:
     for key in EnvKey:
         assert key.value in documented, (
             f"ci._env.EnvKey.{key.name} missing from docs/env.json"
+        )
+
+    bootstrap_tree = ast.parse(
+        (ROOT / "agent-plugin" / "bootstrap.py").read_text(encoding="utf-8")
+    )
+    bootstrap_keys: list[str] = []
+    for node in bootstrap_tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "BootstrapEnvKey":
+            for stmt in node.body:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str)
+                ):
+                    bootstrap_keys.append(stmt.value.value)
+    assert bootstrap_keys, "BootstrapEnvKey enum not found in agent-plugin/bootstrap.py"
+    for key_name in bootstrap_keys:
+        assert key_name in documented, (
+            f"agent-plugin/bootstrap.py BootstrapEnvKey {key_name!r} missing from docs/env.json"
         )
 
 
@@ -177,3 +197,19 @@ def test_plan_profile_derives_flat_gates() -> None:
     assert flags.run_publish is True
     assert flags.run_perf is True
     assert flags.run_init is True
+
+
+def test_bootstrap_scoped_adapter_ratchet() -> None:
+    scoped_only = (
+        "import os\ndef _env_get(key):\n    return os.environ.get(key.value)\n"
+    )
+    assert env_access_ratchet.count("agent-plugin/bootstrap.py", scoped_only) == 0
+    assert env_access_ratchet.count("ci/other.py", scoped_only) == 1
+
+    leaked = scoped_only + "def caller():\n    return os.environ.get('RAW_KEY')\n"
+    assert env_access_ratchet.count("agent-plugin/bootstrap.py", leaked) == 1
+
+
+def test_prod_env_access_ratchet_is_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(ROOT)
+    assert env_access_ratchet.inventory(prod_only=True) == []
