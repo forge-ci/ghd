@@ -6,9 +6,8 @@
 //! disagree run side by side, and nobody has to kill the other's daemon.
 //! Daemons from before the handshake wrote the bare `endpoint` file.
 
-use crate::{identity::Identity, platform};
+use crate::{NormalizedPath, identity::Identity, platform};
 use std::io;
-use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
@@ -16,7 +15,7 @@ pub struct Endpoint {
     pub token: String,
 }
 
-pub fn state_dir() -> io::Result<PathBuf> {
+pub fn state_dir() -> io::Result<NormalizedPath> {
     directory(&Identity::resolve(None)?)
 }
 
@@ -39,11 +38,11 @@ pub fn health_body() -> String {
     format!("ok protocol={PROTOCOL}")
 }
 
-pub fn directory(identity: &Identity) -> io::Result<PathBuf> {
+pub fn directory(identity: &Identity) -> io::Result<NormalizedPath> {
     Ok(identity.directory(&platform::fs::state_dir()?))
 }
 
-pub fn path_for(identity: &Identity) -> io::Result<PathBuf> {
+pub fn path_for(identity: &Identity) -> io::Result<NormalizedPath> {
     Ok(directory(identity)?.join(file_name()))
 }
 
@@ -82,7 +81,7 @@ pub fn write_for(identity: &Identity, endpoint: &Endpoint) -> io::Result<()> {
 pub fn write_in_dir(dir: &std::path::Path, endpoint: &Endpoint) -> io::Result<()> {
     platform::fs::create_private_dir(dir)?;
     platform::fs::write_private(
-        &dir.join(file_name()),
+        &NormalizedPath::new(dir).join(file_name()),
         format!("{} {}\n", endpoint.port, endpoint.token).as_bytes(),
     )
 }
@@ -103,14 +102,15 @@ mod tests {
 
     fn child_path(host: &str, token: &str) -> String {
         use crate::env::{CommandEnvExt, EnvKey};
-        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact", "endpoint::tests::identity_child", "--nocapture"])
-            .env_key(EnvKey::GhdIdentityTest, "1")
-            .env_key(EnvKey::GhHost, host)
-            .env_key(EnvKey::GhToken, token)
-            .env_key(EnvKey::GhEnterpriseToken, token)
-            .output()
-            .expect("child test");
+        let output =
+            std::process::Command::new(NormalizedPath::current_exe().expect("test executable"))
+                .args(["--exact", "endpoint::tests::identity_child", "--nocapture"])
+                .env_key(EnvKey::GhdIdentityTest, "1")
+                .env_key(EnvKey::GhHost, host)
+                .env_key(EnvKey::GhToken, token)
+                .env_key(EnvKey::GhEnterpriseToken, token)
+                .output()
+                .expect("child test");
         assert!(output.status.success(), "child failed");
         String::from_utf8(output.stdout)
             .expect("utf8")

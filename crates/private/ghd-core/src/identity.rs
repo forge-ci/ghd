@@ -3,9 +3,10 @@
 //! Tokens stay in memory and the child environment. Only a domain-separated
 //! cryptographic digest enters paths or the loopback identity header.
 
+use crate::NormalizedPath;
 use crate::env::{self, CommandEnvExt, EnvKey};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub struct Identity {
@@ -107,8 +108,10 @@ impl Identity {
         &self.token
     }
 
-    pub fn directory(&self, base: &Path) -> PathBuf {
-        base.join("identities-v1").join(&self.key)
+    pub fn directory(&self, base: &Path) -> NormalizedPath {
+        NormalizedPath::new(base)
+            .join("identities-v1")
+            .join(&self.key)
     }
 
     /// Pin the resolved credential when starting a daemon, even if gh's

@@ -26,6 +26,7 @@
 //! exactly like `env!`'s compile error would, for anyone who actually
 //! runs this test outside `cargo test`/`cargo nextest run`.
 
+use ghd::NormalizedPath;
 use ghd::env::{self, CommandEnvExt, EnvKey};
 use std::process::Command;
 
@@ -101,7 +102,7 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
     use std::net::TcpListener;
 
     let bin = env::get(EnvKey::CargoBinExeGhd).expect("installed test binary");
-    let root = std::env::temp_dir().join(format!("ghd-cli-wait-test-{}", std::process::id()));
+    let root = NormalizedPath::temp_dir().join(format!("ghd-cli-wait-test-{}", std::process::id()));
     std::fs::create_dir(&root).expect("test state root");
     let identity = ghd::identity::Identity::from_token("github.com", "mock-wait-token".into())
         .expect("mock identity");
@@ -196,7 +197,7 @@ fn wait_prints_one_json_line_and_returns_the_outcome_exit_code() {
 #[test]
 fn a_cold_wait_without_github_credentials_exits_with_a_json_reason() {
     let bin = env::get(EnvKey::CargoBinExeGhd).expect("test binary");
-    let root = std::env::temp_dir().join(format!("ghd-cli-no-auth-{}", std::process::id()));
+    let root = NormalizedPath::temp_dir().join(format!("ghd-cli-no-auth-{}", std::process::id()));
     std::fs::create_dir(&root).expect("isolated state");
     let output = Command::new(bin)
         .env_key(EnvKey::GhdStateDir, &root)
@@ -222,7 +223,7 @@ fn a_cold_wait_without_github_credentials_exits_with_a_json_reason() {
 mod passthrough_tests {
     use super::*;
 
-    struct FixtureState(std::path::PathBuf);
+    struct FixtureState(NormalizedPath);
 
     impl Drop for FixtureState {
         fn drop(&mut self) {
@@ -251,12 +252,12 @@ mod passthrough_tests {
 
     #[test]
     fn unbrokered_commands_do_not_resolve_credentials() {
-        let root =
-            std::env::temp_dir().join(format!("ghd-local-command-test-{}", std::process::id()));
+        let root = NormalizedPath::temp_dir()
+            .join(format!("ghd-local-command-test-{}", std::process::id()));
         assert!(!root.exists());
         let _cleanup = FixtureState(root.clone());
         let bin = env::get(EnvKey::CargoBinExeGhd).expect("binary");
-        let fixture = std::env::current_exe().expect("fixture executable");
+        let fixture = NormalizedPath::current_exe().expect("fixture executable");
         for args in [["auth", "status"], ["config", "list"]] {
             let output = Command::new(&bin)
                 .arg("gh")
@@ -288,11 +289,11 @@ mod passthrough_tests {
     fn passthrough_preserves_stdin_literal_args_stderr_and_exit_code() {
         use std::io::Write;
         let root =
-            std::env::temp_dir().join(format!("ghd-passthrough-test-{}", std::process::id()));
+            NormalizedPath::temp_dir().join(format!("ghd-passthrough-test-{}", std::process::id()));
         assert!(!root.exists(), "test owns a fresh directory");
         let _cleanup = FixtureState(root.clone());
         let bin = env::get(EnvKey::CargoBinExeGhd).expect("binary");
-        let fixture = std::env::current_exe().expect("fixture executable");
+        let fixture = NormalizedPath::current_exe().expect("fixture executable");
         let mut child = Command::new(bin)
             .args([
                 "gh",

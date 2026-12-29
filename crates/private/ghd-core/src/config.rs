@@ -1,8 +1,8 @@
 //! Optional bounded owner-private JSON configuration, overridden by environment.
 use crate::env::{self, EnvKey};
-use crate::{json_codec, platform};
+use crate::{NormalizedPath, json_codec, platform};
 use kernal_api::json::{self, Value};
-use std::{collections::BTreeMap, io, path::PathBuf};
+use std::{collections::BTreeMap, io};
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -55,7 +55,7 @@ pub fn value_key(key: EnvKey) -> io::Result<Option<String>> {
     let values = match env::get_os(EnvKey::GhdConfig) {
         None => BTreeMap::new(),
         Some(path) => {
-            let path = PathBuf::from(path);
+            let path = NormalizedPath::new(path);
             if !path.is_absolute() {
                 return Err(invalid());
             }

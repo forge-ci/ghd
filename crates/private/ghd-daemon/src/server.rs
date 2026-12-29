@@ -82,7 +82,7 @@ pub(crate) struct State {
     pub(crate) github_token: String,
     pub(crate) rest_counters: crate::rest_reads::Counters,
     pub(crate) gh_permits: kernal_api::async_engine::Semaphore,
-    pub(crate) render_root: std::path::PathBuf,
+    pub(crate) render_root: ghd_core::NormalizedPath,
 }
 
 pub(crate) fn new_state(

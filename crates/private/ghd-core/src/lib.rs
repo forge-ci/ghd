@@ -13,6 +13,7 @@
 //! Reaches the OS only through `crate::platform::*` (`ghd-platform`).
 
 pub(crate) use ghd_platform as platform;
+pub use platform::NormalizedPath;
 
 pub mod cache_policy;
 pub mod cli;

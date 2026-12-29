@@ -3,12 +3,11 @@
 //! Readers must revalidate restored bytes with the origin. Captured write epochs
 //! fence snapshots even when a mutation happened with no running daemon.
 
-use crate::{coherence::Journal, platform, retention::Cache};
+use crate::{NormalizedPath, coherence::Journal, platform, retention::Cache};
 use prost::Message;
 use std::{
     fs::{File, OpenOptions},
     io,
-    path::PathBuf,
 };
 
 #[derive(Clone, PartialEq, Message)]
@@ -40,7 +39,7 @@ struct Envelope {
 }
 
 pub struct Store {
-    directory: PathBuf,
+    directory: NormalizedPath,
     identity: String,
     max_entries: usize,
     max_bytes: usize,
@@ -54,7 +53,7 @@ fn invalid(message: &str) -> io::Error {
 /// Shared process-bound private-state custody. Interrupted stages fail closed.
 pub(crate) fn lock_directory(directory: &std::path::Path) -> io::Result<(File, bool)> {
     platform::fs::create_private_dir(directory)?;
-    let path = directory.join("lock");
+    let path = NormalizedPath::new(directory).join("lock");
     let created = match platform::fs::create_private_file(&path) {
         Ok(file) => {
             drop(file);
@@ -122,7 +121,7 @@ pub(crate) fn lock_directory(directory: &std::path::Path) -> io::Result<(File, b
 
 impl Store {
     pub fn new(
-        directory: PathBuf,
+        directory: NormalizedPath,
         identity: String,
         max_entries: usize,
         max_bytes: usize,
@@ -255,12 +254,12 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     struct Fixture {
-        root: PathBuf,
+        root: NormalizedPath,
         store: Store,
     }
     impl Fixture {
         fn new(entries: usize, bytes: usize) -> Self {
-            let root = std::env::temp_dir().join(format!(
+            let root = NormalizedPath::temp_dir().join(format!(
                 "ghd-durable-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)

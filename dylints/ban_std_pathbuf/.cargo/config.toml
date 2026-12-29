@@ -1,0 +1,3 @@
+[target.'cfg(all())']
+# `--cfg tokio_unstable` leads the list (fleet rule RUST-042).
+rustflags = ["--cfg", "tokio_unstable"]

@@ -4,11 +4,10 @@
 //! writer has stopped. Dropping an intent deliberately leaves it unresolved:
 //! a crash or an uncertain upstream result must not restore cache authority.
 
-use crate::platform;
+use crate::{NormalizedPath, platform};
 use prost::Message;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::PathBuf;
 
 const VERSION: u32 = 1;
 const MAX_RECORD: u64 = 16 * 1024;
@@ -16,7 +15,7 @@ const MAX_WRITERS: usize = 128;
 
 #[derive(Clone)]
 pub struct Journal {
-    directory: PathBuf,
+    directory: NormalizedPath,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -43,7 +42,7 @@ impl Journal {
         Ok(Self::at(platform::fs::state_dir()?.join("coherence-v1")))
     }
 
-    pub fn at(directory: PathBuf) -> Self {
+    pub fn at(directory: NormalizedPath) -> Self {
         Self { directory }
     }
 
@@ -179,7 +178,7 @@ mod tests {
     struct Fixture(Journal);
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
+            let path = NormalizedPath::temp_dir().join(format!(
                 "ghd-journal-test-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)

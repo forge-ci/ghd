@@ -1,10 +1,9 @@
 //! Execute real gh with inherited streams and conservative write fencing.
 
 use crate::env::{self, CommandEnvExt, EnvKey};
-use crate::{coherence::Journal, platform};
+use crate::{NormalizedPath, coherence::Journal, platform};
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,16 +58,16 @@ pub fn command() -> io::Result<Command> {
     }
     let name = format!("gh{}", platform::host::exe_suffix());
     let path = match env::get_os_non_empty(EnvKey::GhdGhPath) {
-        Some(path) => PathBuf::from(path),
+        Some(path) => NormalizedPath::new(path),
         None if env::is_set(EnvKey::GhdManagedGhDir) => {
             crate::managed::selected_gh()?.ok_or_else(|| io::Error::other("managed gh missing"))?
         }
         None => match env::get_os_non_empty(EnvKey::GhdRealGh) {
-            Some(path) => PathBuf::from(path),
+            Some(path) => NormalizedPath::new(path),
             None => {
                 let candidates: Vec<_> = env::get_os(EnvKey::Path)
                     .into_iter()
-                    .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+                    .flat_map(|paths| NormalizedPath::split_paths(&paths))
                     .map(|dir| dir.join(&name))
                     .collect();
                 let mut selected = None;
@@ -92,7 +91,9 @@ pub fn command() -> io::Result<Command> {
             "real gh resolves to an agent shim; select the system executable",
         ));
     }
-    if path.canonicalize()? == std::env::current_exe()?.canonicalize()? {
+    if NormalizedPath::canonicalize(&path)?
+        == NormalizedPath::canonicalize(NormalizedPath::current_exe()?)?
+    {
         return Err(io::Error::other(
             "gh resolves to ghd; set GHD_GH_PATH to the real GitHub CLI",
         ));

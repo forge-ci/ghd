@@ -1,12 +1,12 @@
 //! Explicit verified-tool publication and opt-in managed-gh discovery.
 use crate::env::{self, CommandEnvExt, EnvKey};
 use crate::json_codec::{self, ObjectReader, ObjectWriter, ToJsonValue};
-use crate::{durable, platform};
+use crate::{NormalizedPath, durable, platform};
 use kernal_api::json::{Layout, Value};
 use std::{
     fs,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 const MAX_BINARY: usize = 64 * 1024 * 1024;
@@ -100,14 +100,18 @@ impl ToJsonValue for ToolStatus<'_> {
 
 fn record(root: &Path, kind: &str) -> io::Result<ToolRecord> {
     valid_kind(kind)?;
-    let bytes = platform::fs::read_private_file(&root.join(format!("{kind}.json")), 4096)?;
+    let bytes = platform::fs::read_private_file(
+        &NormalizedPath::new(root).join(format!("{kind}.json")),
+        4096,
+    )?;
     ToolRecord::from_bytes(&bytes, kind)
 }
-fn binary(root: &Path, kind: &str, hash: &str) -> PathBuf {
-    root.join("objects")
+fn binary(root: &Path, kind: &str, hash: &str) -> NormalizedPath {
+    NormalizedPath::new(root)
+        .join("objects")
         .join(format!("{kind}-{hash}{}", platform::host::exe_suffix()))
 }
-pub fn installed(root: &Path, kind: &str) -> io::Result<PathBuf> {
+pub fn installed(root: &Path, kind: &str) -> io::Result<NormalizedPath> {
     if !root.is_absolute() {
         return Err(invalid());
     }
@@ -125,9 +129,9 @@ pub fn installed(root: &Path, kind: &str) -> io::Result<PathBuf> {
     }
     Ok(path)
 }
-pub fn selected_gh() -> io::Result<Option<PathBuf>> {
+pub fn selected_gh() -> io::Result<Option<NormalizedPath>> {
     env::get_os(EnvKey::GhdManagedGhDir)
-        .map(|root| installed(&PathBuf::from(root), "gh"))
+        .map(|root| installed(&NormalizedPath::new(root), "gh"))
         .transpose()
 }
 pub fn is_shim(path: &Path) -> io::Result<bool> {
@@ -198,7 +202,8 @@ fn publish(
             ));
         }
     }
-    let objects = root.join("objects");
+    let root_norm = NormalizedPath::new(root);
+    let objects = root_norm.join("objects");
     platform::fs::create_private_dir(&objects)?;
     if !source.metadata()?.is_file() {
         return Err(invalid());
@@ -227,9 +232,8 @@ fn publish(
     let hash = kernal_api::hash::blake3_bytes(&bytes).to_hex();
     let staged = kernal_api::platform::fs::TemporaryDirectory::in_directory(root, ".tool-stage-")?;
     platform::fs::create_private_dir(staged.path())?;
-    let stage_binary = staged
-        .path()
-        .join(format!("{kind}{}", platform::host::exe_suffix()));
+    let stage_binary =
+        NormalizedPath::new(staged.path()).join(format!("{kind}{}", platform::host::exe_suffix()));
     platform::fs::write_private(&stage_binary, &bytes)?;
     kernal_api::platform::fs::make_owner_executable(&stage_binary)?;
     if is_shim(&stage_binary)? {
@@ -254,7 +258,7 @@ fn publish(
         binary_sha256: sha256.to_ascii_lowercase(),
     };
     platform::fs::write_private(
-        &root.join(format!("{kind}.json")),
+        &root_norm.join(format!("{kind}.json")),
         &json_codec::encode_struct(&doc, Layout::Compact)?,
     )?;
     staged.close()?;
@@ -262,12 +266,12 @@ fn publish(
     Ok(())
 }
 fn cleanup(root: &Path, kind: &str, keep: Option<&Path>) -> io::Result<()> {
-    let objects = root.join("objects");
+    let objects = NormalizedPath::new(root).join("objects");
     if !objects.try_exists()? {
         return Ok(());
     }
     for entry in fs::read_dir(objects)? {
-        let path = entry?.path();
+        let path = NormalizedPath::from_dir_entry(&entry?);
         let name = path
             .file_name()
             .and_then(|v| v.to_str())
@@ -294,7 +298,9 @@ fn delegate(root: &Path, words: &[&str]) -> io::Result<()> {
     let path = installed(root, "ghd")?;
     let mut command = std::process::Command::new(&path);
     command.args(words).env_key(EnvKey::GhdExe, &path);
-    if !env::is_set(EnvKey::GhdManagedGhDir) && root.join("gh.json").try_exists()? {
+    if !env::is_set(EnvKey::GhdManagedGhDir)
+        && NormalizedPath::new(root).join("gh.json").try_exists()?
+    {
         command.env_key(EnvKey::GhdManagedGhDir, root);
     }
     let mut child = command.spawn()?;
@@ -313,14 +319,11 @@ fn launchers(root: &Path, destination: &Path, source: &Path) -> io::Result<()> {
         return Err(invalid());
     }
     installed(root, "ghd")?;
-    let canonical_root = root.canonicalize()?;
+    let canonical_root = NormalizedPath::canonicalize(root)?;
     let canonical_destination = if destination.try_exists()? {
-        destination.canonicalize()?
+        NormalizedPath::canonicalize(destination)?
     } else {
-        destination
-            .parent()
-            .ok_or_else(invalid)?
-            .canonicalize()?
+        NormalizedPath::canonicalize(destination.parent().ok_or_else(invalid)?)?
             .join(destination.file_name().ok_or_else(invalid)?)
     };
     if canonical_destination.starts_with(&canonical_root) {
@@ -328,7 +331,9 @@ fn launchers(root: &Path, destination: &Path, source: &Path) -> io::Result<()> {
             "launchers must be trusted separately, outside managed root",
         ));
     }
-    let marker = destination.join(".ghd-launchers-v1");
+    let destination_norm = NormalizedPath::new(destination);
+    let source_norm = NormalizedPath::new(source);
+    let marker = destination_norm.join(".ghd-launchers-v1");
     if destination.try_exists()?
         && fs::read_dir(destination)?.next().is_some()
         && platform::fs::read_private_file(&marker, 64)? != b"ghd agent launchers v1\n"
@@ -337,7 +342,7 @@ fn launchers(root: &Path, destination: &Path, source: &Path) -> io::Result<()> {
     }
     let mut templates = Vec::new();
     for &name in LAUNCHERS {
-        let path = source.join(name);
+        let path = source_norm.join(name);
         if !path.metadata()?.is_file() {
             return Err(invalid());
         }
@@ -355,7 +360,7 @@ fn launchers(root: &Path, destination: &Path, source: &Path) -> io::Result<()> {
     platform::fs::create_private_dir(destination)?;
     let (_lock, _) = durable::lock_directory(destination)?;
     for (name, _) in &templates {
-        let path = destination.join(name);
+        let path = destination_norm.join(name);
         if path.try_exists()? {
             let current = platform::fs::read_private_file(&path, 65536)?;
             if !current
@@ -370,7 +375,7 @@ fn launchers(root: &Path, destination: &Path, source: &Path) -> io::Result<()> {
     // each individual launcher still publishes atomically.
     platform::fs::write_private(&marker, b"ghd agent launchers v1\n")?;
     for (name, body) in templates {
-        let path = destination.join(name);
+        let path = destination_norm.join(name);
         platform::fs::write_private(&path, &body)?;
         kernal_api::platform::fs::make_owner_executable(&path)?;
     }
@@ -380,14 +385,15 @@ fn remove_launchers(destination: &Path) -> io::Result<()> {
     if !destination.is_absolute() {
         return Err(invalid());
     }
-    let marker = destination.join(".ghd-launchers-v1");
+    let destination_norm = NormalizedPath::new(destination);
+    let marker = destination_norm.join(".ghd-launchers-v1");
     if platform::fs::read_private_file(&marker, 64)? != b"ghd agent launchers v1\n" {
         return Err(invalid());
     }
     let (_lock, _) = durable::lock_directory(destination)?;
     let mut owned = Vec::new();
     for name in LAUNCHERS {
-        let path = destination.join(name);
+        let path = destination_norm.join(name);
         if path.try_exists()? {
             let bytes = platform::fs::read_private_file(&path, 65536)?;
             if !bytes
@@ -426,10 +432,10 @@ pub fn run(args: &[&str]) -> io::Result<()> {
             sha256,
         )?,
         ["status", root, kind] => {
-            let root = Path::new(root);
-            match installed(root, kind) {
+            let root = NormalizedPath::new(root);
+            match installed(&root, kind) {
                 Ok(path) => {
-                    let rec = record(root, kind)?;
+                    let rec = record(&root, kind)?;
                     let status = ToolStatus {
                         record: &rec,
                         installed: true,
@@ -452,12 +458,12 @@ pub fn run(args: &[&str]) -> io::Result<()> {
         }
         ["uninstall", root, kind] => {
             valid_kind(kind)?;
-            let root = Path::new(root);
+            let root = NormalizedPath::new(root);
             if !root.is_absolute() {
                 return Err(invalid());
             }
-            let (_lock, _) = durable::lock_directory(root)?;
-            cleanup(root, kind, None)?;
+            let (_lock, _) = durable::lock_directory(&root)?;
+            cleanup(&root, kind, None)?;
             let path = root.join(format!("{kind}.json"));
             if path.try_exists()? {
                 platform::fs::read_private_file(&path, 4096)?;

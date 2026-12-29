@@ -24,8 +24,10 @@
 
 use std::cfg_select;
 
+pub mod normalized_path;
 mod platform;
 
+pub use normalized_path::NormalizedPath;
 /// The cfg-free facade for host names, private state, typed platform env and process operations.
 pub use platform::{env, fs, host, process};
 

@@ -3,6 +3,7 @@
 use crate::decisive;
 use crate::upstream::Upstream;
 use crate::watch_fallback::{FRESH_FOR, Fallback, SNAPSHOT_LIMIT};
+use ghd_core::NormalizedPath;
 use ghd_core::env::{self, EnvKey};
 use ghd_core::json_codec;
 use ghd_core::proto::WaitRequest;
@@ -13,7 +14,6 @@ use kernal_api::json::{Layout, Value};
 use prost::Message;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,11 +55,11 @@ pub(crate) type Snapshot = BTreeMap<String, Value>;
 
 struct Signal {
     http: Client,
-    token_file: Option<PathBuf>,
+    token_file: Option<NormalizedPath>,
 }
 
 impl Signal {
-    fn new(token_file: Option<PathBuf>) -> io::Result<Self> {
+    fn new(token_file: Option<NormalizedPath>) -> io::Result<Self> {
         Ok(Self {
             http: Client::new(http::Limits {
                 connect_timeout: READINESS,
@@ -247,11 +247,11 @@ pub(crate) struct Watches {
 impl Watches {
     pub fn new(upstream: Arc<Upstream>) -> io::Result<Self> {
         let config = env::get_os_non_empty(EnvKey::XdgConfigHome)
-            .map(PathBuf::from)
-            .or_else(|| kernal_api::platform::host::home_dir().map(|home| home.join(".config")))
+            .map(NormalizedPath::new)
+            .or_else(|| NormalizedPath::home_dir().map(|home| home.join(".config")))
             .map(|path| path.join("ghd"));
         let token_file = env::get_os(EnvKey::GhdSignalTokenFile)
-            .map(PathBuf::from)
+            .map(NormalizedPath::new)
             .or_else(|| config.as_ref().map(|path| path.join("signal-reader.token")));
         let config_url =
             config.and_then(|path| std::fs::read_to_string(path.join("signal-url")).ok());
