@@ -73,9 +73,8 @@ step (CLAUDE.md rule 6):
   `[platforms]` (not `plan.json`'s `dylint_targets`, which round 1's
   planner narrows to the flow's *build* platform selection — wrong for
   Dylint, which always covers every declared platform; see the module
-  docstring). Supports both `--shape sequential` and `--shape
-  multi-target` for the D6 invocation-shape measurement. `--print-cross-targets`
-  is a second mode the workflow step uses to resolve the Setup-soldr
+  docstring). The default mode delegates to `soldr lint rust --check
+  --cross-dylint`. The workflow uses `--print-cross-targets` to resolve the Setup-soldr
   `dylint-targets` input before the check pass runs (ci.yml#9,
   setup-soldr v0.9.83+): setup-soldr now prepares rust-std for every
   declared cross target and keys the Dylint foundation/output cache on
