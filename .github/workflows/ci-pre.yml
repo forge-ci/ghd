@@ -123,7 +123,9 @@ jobs:
     # A `pull_request: closed` run exists only for `cache-janitor` below
     # (delete the closed PR's caches); nothing gets checked or planned.
     if: github.event.action != 'closed'
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    # precheck needs a YAML parser (PyYAML/yq) without installing anything (GEN-018);
+    # ubuntu-24.04 ships yq/PyYAML whereas the minimal forge-quick container does not.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
