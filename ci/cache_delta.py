@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -56,8 +57,16 @@ PACK_COUNT_RE = re.compile(r"packed (\d+) file\(s\)")
 
 
 def _run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
-    print(f"+ {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
+    print(f"+ {shlex.join(cmd)}", flush=True)
+    proc = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     if proc.stdout:
         print(proc.stdout, end="")
     if proc.stderr:
@@ -87,6 +96,8 @@ def _short_sha() -> str:
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     return proc.stdout.strip() or hashlib.sha256(os.urandom(8)).hexdigest()[:8]

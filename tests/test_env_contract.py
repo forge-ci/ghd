@@ -4,24 +4,21 @@ from __future__ import annotations
 
 import ast
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from ci import env_access_ratchet  # noqa: E402
-from ci._env import (  # noqa: E402
+from ci import env_access_ratchet
+from ci._env import (
     ChildEnv,
     EnvKey,
     EnvSnapshot,
     env_flag,
     isolated_soldr_env,
 )
-from ci.plan_profile import BuildProfile, derive_flags  # noqa: E402
+from ci.plan_profile import BuildProfile, derive_flags
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_docs_env_json_schema_and_python_sync() -> None:

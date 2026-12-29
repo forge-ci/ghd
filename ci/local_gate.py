@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 
@@ -42,8 +43,8 @@ LINT_COMMANDS: tuple[tuple[str, ...], ...] = (
 )
 
 PYRIGHTER_WHEEL = (
-    "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/"
-    "pyrighter-0.3.0-py3-none-any.whl"
+    "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/"
+    "pyrighter-0.4.0-py3-none-any.whl"
 )
 
 PY_STATIC_COMMANDS: tuple[tuple[str, ...], ...] = (
@@ -96,7 +97,7 @@ def lane_commands(lane: str) -> list[list[str]]:
 
 def _run_lane(lane: str) -> int:
     for command in lane_commands(lane):
-        print(f"[local_gate] {lane}: {' '.join(command)}", file=sys.stderr)
+        print(f"[local_gate] {lane}: {shlex.join(command)}", file=sys.stderr)
         sys.stderr.flush()
         try:
             returncode = subprocess.run(command, check=False).returncode
@@ -117,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         # Replace this process so Bosn's `--json` report reaches stdout
         # untouched for the `[gate.replay]` evidence check.
         (command,) = lane_commands(args.lane)
-        print(f"[local_gate] {args.lane}: {' '.join(command)}", file=sys.stderr)
+        print(f"[local_gate] {args.lane}: {shlex.join(command)}", file=sys.stderr)
         sys.stderr.flush()
         try:
             os.execvp(command[0], command)

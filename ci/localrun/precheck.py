@@ -72,6 +72,8 @@ def run_precheck(
         env=env,
         capture_output=not stream,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     run_seconds = time.monotonic() - start

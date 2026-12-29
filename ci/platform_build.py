@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import shutil
 import stat
 import subprocess
@@ -41,14 +42,15 @@ class TargetKind(Enum):
 
 
 def _run(cmd: list[str]) -> int:
-    print(f"+ {' '.join(cmd)}", flush=True)
+    print(f"+ {shlex.join(cmd)}", flush=True)
     return subprocess.run(cmd, cwd=ROOT, check=False).returncode
 
 
 def _run_isolated_soldr(cmd: list[str]) -> int:
     env = isolated_soldr_env()
     print(
-        f"+ {' '.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)", flush=True
+        f"+ {shlex.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)",
+        flush=True,
     )
     return subprocess.run(cmd, cwd=ROOT, env=env, check=False).returncode
 
@@ -70,7 +72,7 @@ def cmd_build_json(args: argparse.Namespace) -> int:
     if profile is BuildProfile.RELEASE:
         cmd.append("--release")
     cmd.append("--message-format=json")
-    print(f"+ {' '.join(cmd)} > {out_path}", flush=True)
+    print(f"+ {shlex.join(cmd)} > {out_path}", flush=True)
     with out_path.open("w", encoding="utf-8") as fh:
         proc = subprocess.run(cmd, cwd=ROOT, stdout=fh, check=False)
     return proc.returncode
@@ -84,7 +86,7 @@ def cmd_wheel_build(args: argparse.Namespace) -> int:
     if profile is BuildProfile.RELEASE:
         cmd.append("--release")
     cmd += ["--target", args.target, "--out", str(out_dir)]
-    print(f"+ {' '.join(cmd)}", flush=True)
+    print(f"+ {shlex.join(cmd)}", flush=True)
     rc = subprocess.run(cmd, cwd=ROOT, check=False).returncode
     if rc != 0:
         return rc

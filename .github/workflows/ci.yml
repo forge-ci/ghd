@@ -70,7 +70,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
       - name: Verify local gate and decide per-job skips
@@ -140,7 +140,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -199,7 +199,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -245,7 +245,7 @@ jobs:
     # normal SKIP on PR runs and reuse-decision's skip on non-main-push runs.
     # Uses `!= 'true'` as its own conjunct per GEN-021.
     # Tests/fast always run in CI (GATE-019): never skipped on client attestation.
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_fast && needs.reuse-decision.outputs.reuse != 'true' }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_fast && needs.reuse-decision.outputs.reuse != 'true' }}  # ci-lint: allow GEN-043 combines precheck typed plan with GEN-021 reuse-decision output
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -272,7 +272,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -526,7 +526,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -630,7 +630,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -755,7 +755,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -871,7 +871,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -979,7 +979,7 @@ jobs:
   release-verify:
     name: release-verify
     needs: [precheck, release-guard, release-linux-x64, platform-build, platform-run, release-musl-smoke]
-    if: ${{ !cancelled() && !failure() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_release_verify }}
+    if: ${{ !cancelled() && !failure() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_release_verify }}  # ci-lint: allow GEN-043 bridges conditional release lanes while failing closed on !failure()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -999,7 +999,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -1083,7 +1083,7 @@ jobs:
   publish:
     name: publish
     needs: [precheck, release-verify]
-    if: ${{ !cancelled() && needs.release-verify.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_publish }}
+    if: ${{ !cancelled() && needs.release-verify.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_publish }}  # ci-lint: allow GEN-043 gates on release-verify success plus precheck typed plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: pypi
@@ -1100,7 +1100,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -1168,7 +1168,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -1236,7 +1236,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -1297,7 +1297,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 
@@ -1346,7 +1346,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
+          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
           path: .ci-lint
           persist-credentials: false
 

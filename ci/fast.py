@@ -39,6 +39,7 @@ does not duplicate.
 from __future__ import annotations
 
 import argparse
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -51,7 +52,7 @@ from ci._env import EnvKey, EnvSnapshot, isolated_soldr_env  # noqa: E402
 
 
 def _run(cmd: list[str]) -> int:
-    print(f"+ {' '.join(cmd)}", flush=True)
+    print(f"+ {shlex.join(cmd)}", flush=True)
     return subprocess.run(cmd, cwd=ROOT, check=False).returncode
 
 
@@ -72,7 +73,8 @@ def _run_isolated_soldr(cmd: list[str]) -> int:
     root."""
     env = isolated_soldr_env()
     print(
-        f"+ {' '.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)", flush=True
+        f"+ {shlex.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)",
+        flush=True,
     )
     return subprocess.run(cmd, cwd=ROOT, env=env, check=False).returncode
 
@@ -92,7 +94,7 @@ def cmd_build_json(args: argparse.Namespace) -> int:
         "--no-run",
         "--message-format=json",
     ]
-    print(f"+ {' '.join(cmd)} > {out_path}", flush=True)
+    print(f"+ {shlex.join(cmd)} > {out_path}", flush=True)
     with out_path.open("w", encoding="utf-8") as fh:
         proc = subprocess.run(cmd, cwd=ROOT, stdout=fh, check=False)
     return proc.returncode

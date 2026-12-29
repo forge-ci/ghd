@@ -1,4 +1,4 @@
-"""Python static type checking via pyrighter v0.3.0 (GATE-020, forge-ci/ci.yml#775)."""
+"""Python static type checking via pyrighter v0.4.0 (GATE-020, forge-ci/ci.yml#775)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PYRIGHTER_WHEEL = (
-    "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/"
-    "pyrighter-0.3.0-py3-none-any.whl"
+    "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/"
+    "pyrighter-0.4.0-py3-none-any.whl"
 )
 
 

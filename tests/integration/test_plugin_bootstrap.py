@@ -47,7 +47,13 @@ def test_pinned_plugin_install_status_uninstall(tmp_path: Path) -> None:
         __version__,
     ]
     result = subprocess.run(
-        command, capture_output=True, text=True, check=False, timeout=30
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr
     status = subprocess.run(
@@ -64,6 +70,8 @@ def test_pinned_plugin_install_status_uninstall(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=10,
     )
@@ -75,7 +83,13 @@ def test_pinned_plugin_install_status_uninstall(tmp_path: Path) -> None:
     mismatch = command.copy()
     mismatch[mismatch.index("--sha256") + 1] = "0" * 64
     rejected = subprocess.run(
-        mismatch, capture_output=True, text=True, check=False, timeout=10
+        mismatch,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=10,
     )
     assert rejected.returncode != 0 and "SHA256 mismatch" in rejected.stderr
     assert (destination / "ghd.json").read_bytes() == before
@@ -101,6 +115,8 @@ def test_pinned_plugin_install_status_uninstall(tmp_path: Path) -> None:
         env=dict(os.environ, GHD_PUBLISHER=str(binary)),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=10,
     )
@@ -118,6 +134,8 @@ def test_pinned_plugin_install_status_uninstall(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=10,
     )
@@ -136,6 +154,8 @@ def test_pinned_plugin_install_status_uninstall(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=10,
     )
@@ -162,6 +182,8 @@ def test_managed_gh_discovery_checksum_and_system_selection(tmp_path: Path) -> N
         [str(real_gh), "--version"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
         timeout=5,
     )
@@ -195,7 +217,13 @@ def test_managed_gh_discovery_checksum_and_system_selection(tmp_path: Path) -> N
         responses = list(
             pool.map(
                 lambda _: subprocess.run(
-                    command, capture_output=True, text=True, check=False, timeout=30
+                    command,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                    timeout=30,
                 ),
                 range(2),
             )
@@ -218,6 +246,8 @@ def test_managed_gh_discovery_checksum_and_system_selection(tmp_path: Path) -> N
         env=environment,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=10,
     )
@@ -229,6 +259,8 @@ def test_managed_gh_discovery_checksum_and_system_selection(tmp_path: Path) -> N
         env=environment,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=10,
     )
@@ -239,6 +271,8 @@ def test_managed_gh_discovery_checksum_and_system_selection(tmp_path: Path) -> N
         env=environment,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=10,
     )
@@ -251,6 +285,8 @@ def test_managed_gh_discovery_checksum_and_system_selection(tmp_path: Path) -> N
         env=environment,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=10,
     )
@@ -291,6 +327,8 @@ def test_plugin_wrapper_preserves_streams_status_and_arguments(
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=30,
     )
@@ -325,6 +363,8 @@ def test_plugin_wrapper_preserves_streams_status_and_arguments(
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=15,
     )
@@ -367,6 +407,8 @@ def test_cold_plugin_autostart_pins_verified_build_without_system_ghd(
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=30,
     )

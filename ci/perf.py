@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import shlex
 import statistics
 import subprocess
 import sys
@@ -51,7 +52,8 @@ def _run_isolated_soldr(cmd: list[str]) -> int:
     """See `ci/fast.py::_run_isolated_soldr` -- identical reasoning."""
     env = isolated_soldr_env()
     print(
-        f"+ {' '.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)", flush=True
+        f"+ {shlex.join(cmd)}  (SOLDR_*/ZCCACHE_* stripped -- see docstring)",
+        flush=True,
     )
     return subprocess.run(cmd, cwd=ROOT, env=env, check=False).returncode
 
@@ -133,6 +135,8 @@ def _time_pyo3_calls(venv_python: Path, iterations: int) -> list[float]:
         check=False,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         raise RuntimeError(

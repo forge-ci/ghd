@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -131,7 +132,7 @@ def _load_platforms(repo: Path) -> list[DylintTarget]:
 
 
 def _run(cmd: list[str]) -> tuple[int, float]:
-    print(f"+ {' '.join(cmd)}", flush=True)
+    print(f"+ {shlex.join(cmd)}", flush=True)
     start = time.monotonic()
     env = ChildEnv.inherit().remove(EnvKey.RUSTUP_TOOLCHAIN).build()
     proc = subprocess.run(cmd, cwd=ROOT, env=env, check=False)

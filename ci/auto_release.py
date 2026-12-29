@@ -276,7 +276,12 @@ def decide(  # pylint: disable=too-many-arguments
 
 def _git_show(sha: str, path: str) -> str | None:
     proc = subprocess.run(
-        ["git", "show", f"{sha}:{path}"], capture_output=True, text=True, check=False
+        ["git", "show", f"{sha}:{path}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
     )
     if proc.returncode == 0:
         return proc.stdout
@@ -289,7 +294,12 @@ def _git_show(sha: str, path: str) -> str | None:
 
 def _gh(*args: str) -> str:
     return subprocess.run(
-        ["gh", *args], capture_output=True, text=True, check=True
+        ["gh", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
     ).stdout
 
 
@@ -299,6 +309,8 @@ def _tag_exists(tag: str) -> bool:
         ["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode == 0:

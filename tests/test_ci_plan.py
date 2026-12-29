@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+from ci._env import EnvSnapshot
+from ci.ci_plan import BuildProfile, CiPlan, build_plan, main
 
-from ci._env import EnvSnapshot  # noqa: E402
-from ci.ci_plan import BuildProfile, CiPlan, build_plan, main  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
 
 _PLAN_FIELD_RE = re.compile(
     r"fromJSON\(\s*needs\.precheck\.outputs\.plan(?:\s*\|\|\s*'\{\}')?\s*\)\.([A-Za-z_][A-Za-z0-9_]*)"
