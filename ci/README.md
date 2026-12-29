@@ -40,7 +40,8 @@ ci/
 ├── init.py                 # .github/workflows/ci.yml `init` job's logic (from-zero suite)
 ├── instantiate.py          # template-instantiation helper the `init` job drives
 ├── lockfile_changed.py     # cache-maint's Cargo.lock/uv.lock/rust-toolchain.toml diff check
-├── plan_profile.py         # ci-pre.yml: derives is-release/profile from plan.flow
+├── ci_plan.py              # ci-pre.yml: Stage-1 typed CiPlan planner (`# ci-plan:`)
+├── plan_profile.py         # legacy derived-flag helper (retained for compatibility)
 ├── release_guard.py        # .github/workflows/ci.yml `release-guard` job's logic
 ├── release.py               # .github/workflows/ci.yml `release-linux-x64`/`release-verify` jobs' logic
 ├── musl_smoke.py            # .github/workflows/ci.yml `release-musl-smoke` job's logic (musllinux, Alpine container)
@@ -100,12 +101,13 @@ step (CLAUDE.md rule 6):
   selected for this lane. Round 5 adds `wheel-install --smoke-out
   <path>`: always writes a `smoke-results/<lane>.json` record, uploaded
   as an artifact only when `is-release`.
-- **`plan_profile.py`** (round 5) — one `ci-pre.yml` step: derives
-  `is-release`/`profile` (`release`/`dev`) from `ci_lint plan`'s own
-  `plan.flow`, so `release-guard`/`release-linux-x64`/`platform-build`/
-  `platform-run`'s `--profile` arguments never repeat the `flow ==
-  'release' || flow == 'nightly'` ternary inline in a `run:` line
-  (GEN-005 flags `&&`/`||` there even inside a `${{ }}` expression).
+- **`ci_plan.py`** (`# ci-plan: ci/ci_plan.py::CiPlan`, GEN-043f/GEN-043g) —
+  Stage-1 typed planner step in `ci-pre.yml`: projects raw GitHub
+  event/ref/input context and `ci_lint plan` outputs into a single frozen
+  `CiPlan` JSON object consumed by downstream jobs in `.github/workflows/ci.yml`.
+- **`plan_profile.py`** (round 5) — legacy derived-flag helper retained for
+  unit-test compatibility; `.github/workflows/ci-pre.yml` now invokes
+  `ci/ci_plan.py`.
 - **`release_guard.py`** (round 5) — the exact-SHA guard: on
   `workflow_dispatch`, the checked-out commit must equal `inputs.sha` and
   be reachable from `main`; a no-op on every other event (a `[release]`
