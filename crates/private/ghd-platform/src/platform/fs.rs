@@ -1,13 +1,14 @@
 //! Host-neutral per-user state facade.
 
+use crate::NormalizedPath;
 use crate::platform::env::{self, PlatformEnvKey};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The per-user directory ghd keeps its endpoint file and daemon log in.
-pub fn state_dir() -> io::Result<PathBuf> {
+pub fn state_dir() -> io::Result<NormalizedPath> {
     if let Some(path) = env::get_os(PlatformEnvKey::GhdStateDir) {
-        let path = PathBuf::from(path);
+        let path = NormalizedPath::new(path);
         if !path.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -44,7 +45,7 @@ mod tests {
     use super::*;
     #[test]
     fn existing_directories_and_leftover_staging_cannot_break_private_publication() {
-        let root = std::env::temp_dir().join(format!(
+        let root = NormalizedPath::temp_dir().join(format!(
             "ghd-private-roundtrip-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

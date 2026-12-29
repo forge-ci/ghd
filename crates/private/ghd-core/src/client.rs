@@ -10,10 +10,9 @@
 
 use crate::endpoint::{self, Endpoint};
 use crate::env::{self, EnvKey};
-use crate::{identity::Identity, platform};
+use crate::{NormalizedPath, identity::Identity, platform};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -118,7 +117,7 @@ fn send_existing_with_timeout(
 pub fn caller_key() -> io::Result<String> {
     let value = match env::get(EnvKey::GhdCallerId) {
         Ok(value) if value.len() <= 256 => value.into_bytes(),
-        Err(std::env::VarError::NotPresent) => std::env::current_dir()?
+        Err(std::env::VarError::NotPresent) => NormalizedPath::current_dir()?
             .as_os_str()
             .as_encoded_bytes()
             .to_vec(),
@@ -237,18 +236,18 @@ fn healthy(identity: &Identity) -> Option<Endpoint> {
 
 /// The `ghd` executable that runs the daemon: `$GHD_EXE`, this process when
 /// it is `ghd` itself, else `ghd` on PATH (the Python binding's case).
-fn daemon_exe() -> io::Result<PathBuf> {
+fn daemon_exe() -> io::Result<NormalizedPath> {
     if let Some(exe) = env::get_os_non_empty(EnvKey::GhdExe) {
-        return Ok(PathBuf::from(exe));
+        return Ok(NormalizedPath::new(exe));
     }
-    let current = std::env::current_exe()?;
+    let current = NormalizedPath::current_exe()?;
     if current.file_stem().is_some_and(|s| s == "ghd") {
         return Ok(current);
     }
     let name = format!("ghd{}", platform::host::exe_suffix());
     env::get_os(EnvKey::Path)
         .into_iter()
-        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .flat_map(|paths| NormalizedPath::split_paths(&paths))
         .map(|dir| dir.join(&name))
         .find(|candidate| candidate.is_file())
         .ok_or_else(|| {
@@ -321,7 +320,7 @@ pub fn github_token() -> io::Result<String> {
 mod tests {
     use super::*;
 
-    struct FixtureDir(PathBuf);
+    struct FixtureDir(NormalizedPath);
 
     impl Drop for FixtureDir {
         fn drop(&mut self) {
@@ -343,7 +342,8 @@ mod tests {
 
     #[test]
     fn a_lost_reply_does_not_start_a_second_dispatch() {
-        let root = std::env::temp_dir().join(format!("ghd-lost-reply-test-{}", std::process::id()));
+        let root =
+            NormalizedPath::temp_dir().join(format!("ghd-lost-reply-test-{}", std::process::id()));
         assert!(!root.exists(), "fresh fixture directory");
         let _cleanup = FixtureDir(root.clone());
         let identity =
@@ -390,7 +390,7 @@ mod tests {
             // The operation was dispatched, but its reply is lost.
         });
         use crate::env::CommandEnvExt;
-        let output = Command::new(std::env::current_exe().expect("test executable"))
+        let output = Command::new(NormalizedPath::current_exe().expect("test executable"))
             .args([
                 "--exact",
                 "client::tests::dispatched_reply_child",

@@ -1,5 +1,6 @@
 //! Bounded, identity-pinned real-gh execution. No shell or ambient auth reuse.
 
+use ghd_core::NormalizedPath;
 use ghd_core::env::{EnvKey, SpawnSpecEnvExt};
 use ghd_core::proto::{GhReadRequest, GhReadResponse};
 use ghd_core::reads::CONTEXT_ENV;
@@ -36,7 +37,9 @@ pub fn validate(request: &GhReadRequest) -> io::Result<()> {
             "real gh changed; retry with its current executable",
         ));
     }
-    if std::fs::canonicalize(&request.program)? == std::env::current_exe()?.canonicalize()? {
+    if NormalizedPath::canonicalize(&request.program)?
+        == NormalizedPath::canonicalize(NormalizedPath::current_exe()?)?
+    {
         return Err(io::Error::other("real gh resolves recursively to ghd"));
     }
     let mut seen = BTreeSet::new();
@@ -161,7 +164,7 @@ mod tests {
         let Some(directory) = ghd_core::env::get_os(EnvKey::GhdCapacityFixture) else {
             return;
         };
-        let directory = std::path::PathBuf::from(directory);
+        let directory = NormalizedPath::new(directory);
         std::fs::write(directory.join("started"), b"ready").expect("started");
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !directory.join("release").exists() {
@@ -185,7 +188,7 @@ mod tests {
             .expect("runtime");
         runtime.run(async {
             for with_governor in [false, true] {
-                let directory = std::env::temp_dir().join(format!(
+                let directory = NormalizedPath::temp_dir().join(format!(
                     "ghd-capacity-{}-{}",
                     std::process::id(),
                     std::time::SystemTime::now()
@@ -196,7 +199,7 @@ mod tests {
                 std::fs::create_dir(&directory).expect("new directory");
                 let capacity = Semaphore::new(1);
                 let permit = capacity.acquire().await;
-                let spec = SpawnSpec::new(std::env::current_exe().expect("test binary"))
+                let spec = SpawnSpec::new(NormalizedPath::current_exe().expect("test binary"))
                     .args([
                         "--exact",
                         "gh_executor::tests::capacity_fixture_child",

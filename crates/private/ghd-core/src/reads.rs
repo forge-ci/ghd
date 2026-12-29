@@ -2,7 +2,7 @@
 
 use crate::env::{self, EnvKey};
 use crate::proto::{EnvironmentVariable, GhReadRequest, GhReadResponse};
-use crate::{client, compat, resource};
+use crate::{NormalizedPath, client, compat, resource};
 use prost::Message;
 use std::io::{self, IsTerminal, Write};
 use std::time::UNIX_EPOCH;
@@ -152,13 +152,13 @@ pub fn backend_request(
     worktree_dependent: bool,
 ) -> io::Result<GhReadRequest> {
     let command = compat::command()?;
-    let cwd = std::env::current_dir()?;
+    let cwd = NormalizedPath::current_dir()?;
     let path = std::path::Path::new(command.get_program());
     // Keep an ordinary absolute spelling: Windows cmd wrappers cannot consume
     // the verbatim prefix that canonicalize adds. Validation still resolves
     // the target when rejecting recursion.
     let program = if path.is_absolute() {
-        path.to_path_buf()
+        NormalizedPath::new(path)
     } else {
         cwd.join(path)
     };

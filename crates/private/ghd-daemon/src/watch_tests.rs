@@ -54,12 +54,13 @@ fn key() -> Key {
 const OPEN: &[u8] = br#"{"state":"open","merged":false}"#;
 const MERGED: &[u8] = br#"{"state":"closed","merged":true,"head":{"sha":"123"}}"#;
 
-fn watches(api: String, token_file: Option<PathBuf>) -> Watches {
+fn watches(api: String, token_file: Option<NormalizedPath>) -> Watches {
     static NEXT_WATCH: AtomicUsize = AtomicUsize::new(0);
     let seq = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
     let identity =
         ghd_core::identity::Identity::from_token("github.com", "mock".into()).expect("identity");
-    let dir = std::env::temp_dir().join(format!("ghd-watch-gov-{}-{seq}", std::process::id()));
+    let dir =
+        NormalizedPath::temp_dir().join(format!("ghd-watch-gov-{}-{seq}", std::process::id()));
     let control = crate::governance::Control::at(dir, identity.key().into(), 0);
     let mut upstream = Upstream::new(&identity, Duration::ZERO, control).expect("mock upstream");
     upstream.api = api;
@@ -69,8 +70,8 @@ fn watches(api: String, token_file: Option<PathBuf>) -> Watches {
     )
 }
 
-fn token_file(label: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("ghd-watch-{label}-{}", std::process::id()));
+fn token_file(label: &str) -> NormalizedPath {
+    let path = NormalizedPath::temp_dir().join(format!("ghd-watch-{label}-{}", std::process::id()));
     std::fs::write(&path, "mock-reader\n").expect("mock reader");
     path
 }

@@ -117,7 +117,11 @@ impl Control {
             reserve,
         ))
     }
-    pub(crate) fn at(directory: std::path::PathBuf, identity: String, reserve: u64) -> Arc<Self> {
+    pub(crate) fn at(
+        directory: ghd_core::NormalizedPath,
+        identity: String,
+        reserve: u64,
+    ) -> Arc<Self> {
         Arc::new(Self {
             ledger: Ledger::at(directory, identity, reserve),
             total: Semaphore::new(4),

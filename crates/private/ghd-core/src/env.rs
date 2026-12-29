@@ -4,9 +4,9 @@
 //! the Rust workspace routes through this module using the closed [`EnvKey`]
 //! enum (kept in lockstep with `docs/env.json`) rather than raw string keys.
 
+use crate::NormalizedPath;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
 use std::process::Command;
 
 /// Ownership classification of an environment key.
@@ -431,8 +431,8 @@ impl Snapshot {
         self.get_str(key).filter(|value| !value.is_empty())
     }
 
-    pub fn get_path(&self, key: EnvKey) -> Option<PathBuf> {
-        self.get_non_empty_os(key).map(PathBuf::from)
+    pub fn get_path(&self, key: EnvKey) -> Option<NormalizedPath> {
+        self.get_non_empty_os(key).map(NormalizedPath::new)
     }
 
     pub fn is_set(&self, key: EnvKey) -> bool {
@@ -591,7 +591,7 @@ mod tests {
 
     #[test]
     fn docs_env_json_contains_every_rust_env_key() {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let manifest_dir = NormalizedPath::new(env!("CARGO_MANIFEST_DIR"));
         let env_json_path = manifest_dir.join("../../../docs/env.json");
         let bytes = std::fs::read(&env_json_path).expect("read docs/env.json");
         let Value::Object(root) = json::parse(&bytes).expect("parse docs/env.json") else {

@@ -1,8 +1,8 @@
 //! Private cross-process governor reservations and durable cooldown.
 
-use crate::{durable::lock_directory, governor::State, platform};
+use crate::{NormalizedPath, durable::lock_directory, governor::State, platform};
 use prost::Message;
-use std::{io, path::PathBuf};
+use std::io;
 
 const MAX_RECORD: usize = 16 * 1024;
 const LEASE_SECONDS: u64 = 180;
@@ -55,7 +55,7 @@ struct Envelope {
 
 #[derive(Clone)]
 pub struct Ledger {
-    directory: PathBuf,
+    directory: NormalizedPath,
     identity: String,
     reserve: u64,
 }
@@ -90,7 +90,7 @@ fn refund(state: &mut State, charges: &[Charge]) {
 }
 
 impl Ledger {
-    pub fn at(directory: PathBuf, identity: String, reserve: u64) -> Self {
+    pub fn at(directory: NormalizedPath, identity: String, reserve: u64) -> Self {
         Self {
             directory,
             identity,
@@ -327,12 +327,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     struct Fixture {
-        root: PathBuf,
+        root: NormalizedPath,
         ledger: Ledger,
     }
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
+            let root = NormalizedPath::temp_dir().join(format!(
                 "ghd-governor-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)

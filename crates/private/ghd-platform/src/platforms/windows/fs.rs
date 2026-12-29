@@ -1,14 +1,15 @@
 //! Windows state directory (`%LOCALAPPDATA%`). Files there inherit the
 //! profile by default; explicit owner/SYSTEM DACLs protect custom roots too.
 
+use crate::NormalizedPath;
 use crate::platform::env::{self, PlatformEnvKey};
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub(crate) fn state_base() -> io::Result<PathBuf> {
+pub(crate) fn state_base() -> io::Result<NormalizedPath> {
     env::get_os_non_empty(PlatformEnvKey::LocalAppdata)
-        .map(PathBuf::from)
+        .map(NormalizedPath::new)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not set"))
 }
 
@@ -31,7 +32,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })?;
     let stage = kernal_api::platform::fs::TemporaryDirectory::in_directory(parent, ".ghd-write-")?;
     create_private_dir(stage.path())?;
-    let staged = stage.path().join("data");
+    let staged = NormalizedPath::new(stage.path()).join("data");
     let mut file = kernal_api::platform::fs::create_private_file(&staged)?;
     file.write_all(bytes)?;
     file.sync_all()?;

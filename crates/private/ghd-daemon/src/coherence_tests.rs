@@ -1,10 +1,9 @@
 //! #8: controlled loopback schedules for writes overlapping cached/in-flight reads.
 
 use super::*;
-use ghd_core::{coherence::Journal, identity::Identity};
+use ghd_core::{NormalizedPath, coherence::Journal, identity::Identity};
 use kernal_api::async_engine::{self, Notify};
 use kernal_api::http::{self, Method};
-use std::path::PathBuf;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -12,7 +11,7 @@ struct Harness {
     state: Arc<State>,
     port: u16,
     key: String,
-    directory: PathBuf,
+    directory: NormalizedPath,
     started: Arc<Notify>,
     release: Arc<Notify>,
     tasks: Vec<async_engine::Task<io::Result<()>>>,
@@ -75,7 +74,7 @@ impl Harness {
     }
 
     async fn configured(disabled: bool, disk: bool) -> Self {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = NormalizedPath::temp_dir().join(format!(
             "ghd-coherence-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

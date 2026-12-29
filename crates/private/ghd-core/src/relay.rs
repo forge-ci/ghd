@@ -2,11 +2,12 @@
 //! stdin, stdout, stderr and terminal, and return its exit code. Commands
 //! ghd cannot serve natively still work, so ghd can stand in for gh.
 
+use crate::NormalizedPath;
 use crate::env::{self, CommandEnvExt, EnvKey};
 use std::env as std_env;
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode};
 
 /// The real gh binary. A launcher that puts a `gh` shim on PATH (clud) sets
@@ -23,7 +24,7 @@ pub fn run(args: &[&str]) -> io::Result<ExitCode> {
     let gh = real_gh(
         env::get_os(EnvKey::GhdRealGh),
         env::get_os(EnvKey::Path),
-        std_env::current_exe().ok(),
+        NormalizedPath::current_exe().ok(),
     )?;
     let status = Command::new(&gh)
         .args(args)
@@ -39,14 +40,15 @@ pub fn run(args: &[&str]) -> io::Result<ExitCode> {
 pub fn real_gh(
     explicit: Option<OsString>,
     path: Option<OsString>,
-    this_exe: Option<PathBuf>,
-) -> io::Result<PathBuf> {
+    this_exe: Option<NormalizedPath>,
+) -> io::Result<NormalizedPath> {
     if let Some(gh) = explicit.filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(gh));
+        return Ok(NormalizedPath::new(gh));
     }
     let name = format!("gh{}", std_env::consts::EXE_SUFFIX);
-    let this = this_exe.and_then(|exe| exe.canonicalize().ok());
-    std_env::split_paths(&path.unwrap_or_default())
+    let this = this_exe.and_then(|exe| NormalizedPath::canonicalize(&exe).ok());
+    NormalizedPath::split_paths(&path.unwrap_or_default())
+        .into_iter()
         .map(|dir| dir.join(&name))
         .find(|candidate| candidate.is_file() && !same_file(candidate, this.as_deref()))
         .ok_or_else(|| {
@@ -58,7 +60,7 @@ pub fn real_gh(
 }
 
 fn same_file(candidate: &Path, this: Option<&Path>) -> bool {
-    this.is_some_and(|this| candidate.canonicalize().is_ok_and(|real| real == this))
+    this.is_some_and(|this| NormalizedPath::canonicalize(candidate).is_ok_and(|real| real == this))
 }
 
 #[cfg(test)]
@@ -68,12 +70,12 @@ mod tests {
     #[test]
     fn explicit_real_gh_wins() {
         let gh = real_gh(Some("/opt/gh".into()), Some("/usr/bin".into()), None).unwrap();
-        assert_eq!(gh, PathBuf::from("/opt/gh"));
+        assert_eq!(gh, NormalizedPath::new("/opt/gh"));
     }
 
     #[test]
     fn path_search_skips_this_binary_and_reports_a_missing_gh() {
-        let dir = std::env::temp_dir().join(format!("ghd-relay-{}", std::process::id()));
+        let dir = NormalizedPath::temp_dir().join(format!("ghd-relay-{}", std::process::id()));
         let first = dir.join("first");
         let second = dir.join("second");
         std::fs::create_dir_all(&first).unwrap();
