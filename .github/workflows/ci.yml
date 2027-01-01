@@ -472,10 +472,9 @@ jobs:
         uses: ./.github/actions/soldr
         with:
           dylint: "true"
-          # This workspace's auto-mapped nightly (from its stable 1.95.0
-          # channel) has no catalogued Dylint driver asset; nightly-2026-08-15
-          # does (zackees/clud's working _dylint.yml pattern). Must equal
-          # dylints/platform_boundary/rust-toolchain.toml's channel exactly.
+          # The root rust-toolchain.toml and
+          # dylints/platform_boundary/rust-toolchain.toml pin this same
+          # nightly (tests/test_toolchain.py).
           dylint-toolchain: "nightly-2026-11-13"
           # ci.yml#9 (setup-soldr v0.9.83+): setup-soldr itself prepares
           # rust-std for each cross target and keys the Dylint
@@ -484,7 +483,10 @@ jobs:
           dylint-targets: ${{ steps.dylint-targets.outputs.targets }}
           prebuild-deps: "none"
           verify-compile-cache: "warn"
-          cache-key-suffix: "dylint"
+          # New suffix with the nightly root: setup-soldr's Dylint key ignores
+          # the root toolchain, so an entry saved under the stable root would
+          # break this job (forge-ci/setup-soldr#842).
+          cache-key-suffix: "dylint-nightly-root"
           save-cache: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save }}
           cache-key-pr: ${{ needs.precheck.outputs.cache_key_pr }}
           # Round-4C (ci.yml#6 §6 D3): see the `fast` job's Setup soldr

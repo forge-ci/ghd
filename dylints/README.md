@@ -10,41 +10,28 @@ libraries` table, never through `[workspace] members`.
 Dylint lint libraries compile against `rustc_private` — unstable,
 internal compiler crates (`rustc_ast`, `rustc_lint`, `rustc_span`, …) only
 available on a nightly toolchain with the `rustc-dev` and `llvm-tools`
-components. The main template workspace is pinned to a **stable** channel
-(`rust-toolchain.toml` at the repo root: `1.95.0`) because the code it
-ships must build on the same toolchain a downstream consumer's `cargo
-build` would use. A lint library therefore cannot be a member of that
-workspace — it needs its own `rust-toolchain.toml` pinning a specific
-dated nightly, and Cargo resolves toolchains per workspace, not per crate.
+components. The main workspace is pinned to the same dated nightly
+(`rust-toolchain.toml`), so that Clippy and Dylint share compiled
+dependencies (forge-ci/soldr#5952). The published crates still declare a
+stable MSRV (`rust-version`), and `[workspace.metadata.soldr]
+allow_features = []` rejects `#![feature(...)]` in workspace crates.
 
-Each `dylints/<name>/` directory is consequently a **standalone** crate
-with its own `[workspace]` table (making it its own workspace root) and
-its own `rust-toolchain.toml`. `soldr cargo dylint` / `soldr lint rust
---cross-dylint` find it through `[workspace.metadata.dylint].libraries`
-at the main workspace's `Cargo.toml`, build it under its own nightly, and
-load the resulting `cdylib` into the Dylint driver that checks the main
-(stable-channel) workspace's source. This is exactly how Dylint always
-works — the library's toolchain and the checked workspace's toolchain are
-never the same channel.
+Each `dylints/<name>/` directory is a **standalone** crate with its own
+`[workspace]` table (making it its own workspace root) and its own
+`rust-toolchain.toml`. `soldr lint rust --cross-dylint` finds it through
+`[workspace.metadata.dylint].libraries` in the main `Cargo.toml`, builds
+it, and loads the resulting `cdylib` into the Dylint driver that checks
+the main workspace's source.
 
-## Pinning the library's nightly correctly (read before bumping either toolchain)
+## Pinning the library's nightly (read before bumping either toolchain)
 
 A Dylint library only loads into a driver built for the **exact** nightly
-declared in the library's own `rust-toolchain.toml`. `setup-soldr`'s
-`dylint: true` mode resolves that nightly automatically, but it resolves
-it from the **main workspace's** stable channel (`rust-toolchain.toml`'s
-`1.95.0`), via `zackees/soldr-toolchain`'s published
-`rust-nightly-versions.v1.json` catalogue (the "1.95" bucket's
-`selected` nightly). Every library under `dylints/` MUST pin that exact
-same nightly in its own `rust-toolchain.toml`, or the driver Soldr builds
-for the main workspace won't load it (a silent skip, not a hard error, in
-some Dylint versions — see `RUST-004`/`RUST-003`).
+declared in the library's own `rust-toolchain.toml`.
 
-**When the root `rust-toolchain.toml` channel moves to a new Rust minor
-version, every `dylints/*/rust-toolchain.toml` must be re-pinned to that
-new channel's catalogued nightly in the same commit.** This repository
-has one library today (`platform_boundary/`); check its `rust-toolchain.toml`
-comment for how the current pin was verified.
+**Move the root `rust-toolchain.toml`, every
+`dylints/*/rust-toolchain.toml` and the `dylint-toolchain:` input in
+`.github/workflows/ci.yml` in the same commit.** `tests/test_toolchain.py`
+fails when they differ.
 
 ## Libraries
 

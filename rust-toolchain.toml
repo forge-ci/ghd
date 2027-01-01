@@ -1,3 +1,6 @@
 [toolchain]
-channel = "1.98.1"
+# The nightly dylints/platform_boundary pins, so builds, Clippy and Dylint share
+# compiled dependencies (forge-ci/soldr#5952). Bump them together
+# (tests/test_toolchain.py). The MSRV is Cargo.toml's `rust-version`.
+channel = "nightly-2026-11-13"
 components = ["cargo", "clippy", "rustfmt"]

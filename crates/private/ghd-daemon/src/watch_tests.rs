@@ -75,6 +75,24 @@ fn token_file(label: &str) -> PathBuf {
     path
 }
 
+/// The verdict of the first snapshot that reads GitHub completely.
+///
+/// On a loaded host the governor can refuse a read after its bounded one-second
+/// wait for the ledger lock. That attempt leaves `state` unknown, and only it is
+/// retried: a complete snapshot with the wrong outcome still fails at once.
+async fn first_complete_snapshot(watches: &Arc<Watches>, target: &Key) -> Arc<Snapshot> {
+    let give_up = Instant::now() + Duration::from_secs(120);
+    loop {
+        let doc = watches.wait(target.clone(), 0, None).await;
+        if string(doc.get("state")) != Some("unknown") {
+            return doc;
+        }
+        assert!(Instant::now() < give_up, "no complete snapshot: {doc:?}");
+        // A refused read is cached for this long.
+        async_engine::sleep(FRESH_FOR).await;
+    }
+}
+
 #[test]
 fn rest_only_coalesces_identical_waits_and_returns_a_decisive_snapshot() {
     run_test(async {
@@ -300,6 +318,8 @@ fn rest_reports_decisive_check_and_queue_outcomes() {
                     error(200, data.as_bytes())
                 } else if req.path().ends_with("/status") {
                     error(200, br#"{"statuses":[]}"#)
+                } else if req.path().ends_with("/actions/runs") {
+                    error(200, NO_RUNS)
                 } else {
                     error(200, br#"{"state":"open","mergeable_state":"clean","head":{"sha":"1234567890123456789012345678901234567890"}}"#)
                 };
@@ -308,7 +328,7 @@ fn rest_reports_decisive_check_and_queue_outcomes() {
             let watches = Arc::new(watches(url, None));
             let mut target = key();
             target.until.clear();
-            let doc = watches.wait(target, 5, None).await;
+            let doc = first_complete_snapshot(&watches, &target).await;
             assert_eq!(string(doc.get("outcome")), Some(expected));
         }
     });
@@ -329,6 +349,7 @@ fn a_missing_required_check_cannot_make_the_rest_snapshot_green() {
                     }
                     path if path.ends_with("/check-runs") => error(200, br#"{"check_runs":[{"name":"visible","status":"completed","conclusion":"success","app":{"id":7}}]}"#),
                     path if path.ends_with("/status") => error(200, br#"{"statuses":[]}"#),
+                    path if path.ends_with("/actions/runs") => error(200, NO_RUNS),
                     _ => error(404, b"{}"),
                 };
                 std::future::ready(response)
@@ -336,7 +357,7 @@ fn a_missing_required_check_cannot_make_the_rest_snapshot_green() {
             let watches = Arc::new(watches(url, None));
             let mut target = key();
             target.until.clear();
-            let doc = watches.wait(target, 0, None).await;
+            let doc = first_complete_snapshot(&watches, &target).await;
             assert_eq!(string(doc.get("outcome")), Some(expected));
         }
     });
@@ -399,9 +420,150 @@ fn rest_reports_the_same_queue_admission_only_once() {
         let watches = Arc::new(watches(url, None));
         let mut target = key();
         target.until.clear();
-        let first = watches.wait(target.clone(), 0, None).await;
-        let second = watches.wait(target, 0, None).await;
+        let first = first_complete_snapshot(&watches, &target).await;
+        let second = first_complete_snapshot(&watches, &target).await;
         assert_eq!(string(first.get("outcome")), Some("queued"));
         assert_eq!(string(second.get("outcome")), Some("timeout"));
+    });
+}
+
+const READY: &[u8] = br#"{"state":"open","mergeable_state":"clean","head":{"sha":"1234567890123456789012345678901234567890"}}"#;
+const NO_RUNS: &[u8] = br#"{"total_count":0,"workflow_runs":[]}"#;
+const RUN_ACTIVE: &[u8] = br#"{"workflow_runs":[{"status":"completed"},{"status":"in_progress"}]}"#;
+const RUNS_DONE: &[u8] = br#"{"workflow_runs":[{"status":"completed"},{"status":"completed"}]}"#;
+const ONE_PASSED: &[u8] =
+    br#"{"check_runs":[{"name":"first","status":"completed","conclusion":"success"}]}"#;
+
+/// A PR whose workflow runs and check runs are scripted by the test.
+fn ready_pr(path: &str, runs: &[u8], checks: &[u8]) -> Response {
+    if path.ends_with("/actions/runs") {
+        error(200, runs)
+    } else if path.ends_with("/check-runs") {
+        error(200, checks)
+    } else if path.ends_with("/status") {
+        error(200, br#"{"statuses":[]}"#)
+    } else if path.ends_with("/timeline") {
+        error(200, b"[]")
+    } else {
+        error(200, READY)
+    }
+}
+
+#[test]
+fn checks_are_done_only_after_every_registered_run_finished() {
+    const QUEUED: &[u8] = br#"{"workflow_runs":[{"status":"queued"}]}"#;
+    const NO_CHECKS: &[u8] = br#"{"total_count":0,"check_runs":[]}"#;
+    const ONE_FAILED: &[u8] =
+        br#"{"check_runs":[{"name":"first","status":"completed","conclusion":"failure"}]}"#;
+    run_test(async {
+        for (label, runs, checks, done, decisive) in [
+            (
+                "nothing registered",
+                NO_RUNS,
+                NO_CHECKS,
+                "timeout",
+                "timeout",
+            ),
+            ("run without jobs", QUEUED, NO_CHECKS, "timeout", "timeout"),
+            ("run queued", QUEUED, ONE_PASSED, "timeout", "timeout"),
+            ("run active", RUN_ACTIVE, ONE_PASSED, "timeout", "timeout"),
+            (
+                "all finished",
+                RUNS_DONE,
+                ONE_PASSED,
+                "matched",
+                "checks_passed",
+            ),
+            (
+                "no Actions runs",
+                NO_RUNS,
+                ONE_PASSED,
+                "matched",
+                "checks_passed",
+            ),
+            (
+                "failed early",
+                RUN_ACTIVE,
+                ONE_FAILED,
+                "failure",
+                "check_failed",
+            ),
+        ] {
+            let (url, _server) =
+                serve(move |req| std::future::ready(ready_pr(req.path(), runs, checks))).await;
+            let watches = Arc::new(watches(url, None));
+            for (until, expected) in [("checks_done", done), ("", decisive)] {
+                let mut target = key();
+                target.until = until.into();
+                let doc = first_complete_snapshot(&watches, &target).await;
+                assert_eq!(string(doc.get("state")), Some("open"), "{label}");
+                assert_eq!(
+                    string(doc.get("outcome")),
+                    Some(expected),
+                    "{label} {until}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn a_run_that_finishes_during_the_snapshot_cannot_hide_its_later_jobs() {
+    run_test(async {
+        let check_reads = Arc::new(AtomicUsize::new(0));
+        let (url, _server) = serve(move |req| {
+            // The run finishes as soon as the first check list was sent.
+            let finished = check_reads.load(Ordering::Relaxed) > 0;
+            if req.path().ends_with("/check-runs") {
+                check_reads.fetch_add(1, Ordering::Relaxed);
+            }
+            let runs = if finished { RUNS_DONE } else { RUN_ACTIVE };
+            std::future::ready(ready_pr(req.path(), runs, ONE_PASSED))
+        })
+        .await;
+        let watches = Arc::new(watches(url, None));
+        // One attempt only: on a second one the run really has finished.
+        let mut target = key();
+        target.until = "checks_done".into();
+        let doc = watches.wait(target, 0, None).await;
+        assert_eq!(string(doc.get("outcome")), Some("timeout"));
+    });
+}
+
+#[test]
+fn finished_runs_are_never_paired_with_an_older_cached_check_list() {
+    const LATER_FAILED: &[u8] = br#"{"check_runs":[{"name":"first","status":"completed","conclusion":"success"},{"name":"second","status":"completed","conclusion":"failure"}]}"#;
+    run_test(async {
+        let check_reads = Arc::new(AtomicUsize::new(0));
+        let (url, _server) = serve(move |req| {
+            let listing = req.path().ends_with("/check-runs");
+            let seen = if listing {
+                check_reads.fetch_add(1, Ordering::Relaxed)
+            } else {
+                check_reads.load(Ordering::Relaxed)
+            };
+            let (runs, checks) = if seen == 0 {
+                (RUN_ACTIVE, ONE_PASSED)
+            } else {
+                (RUNS_DONE, LATER_FAILED)
+            };
+            let response = ready_pr(req.path(), runs, checks);
+            async move {
+                if listing {
+                    // Leaves the check list cached after the run list expired.
+                    async_engine::sleep(Duration::from_secs(1)).await;
+                }
+                response
+            }
+        })
+        .await;
+        let watches = Arc::new(watches(url, None));
+        let mut target = key();
+        target.until = "checks_done".into();
+        let first = watches.wait(target.clone(), 0, None).await;
+        assert_eq!(string(first.get("outcome")), Some("timeout"));
+        async_engine::sleep(Duration::from_millis(1100)).await;
+        let second = first_complete_snapshot(&watches, &target).await;
+        assert_eq!(string(second.get("outcome")), Some("failure"));
     });
 }
