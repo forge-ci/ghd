@@ -506,12 +506,15 @@ jobs:
 
       # Unified single-engine lint pass (RUST-034, GATE-020, forge-ci/ci.yml#775):
       # runs rustfmt, Clippy + Dylint across every `[workspace.metadata.soldr].targets`
-      # triple, and built-in Python lint (`python` step: pyrighter, ruff check
-      # with I, ruff format --check).
-      - name: Soldr lint (fmt + clippy + cross-target dylint + GATE-020 Python checks)
+      # triple, and the pyrighter extra. The `rust` suite skips the built-in
+      # `python` step, so ruff runs in the next step.
+      - name: Soldr lint (fmt + clippy + cross-target dylint + pyrighter)
         # `ring` (Linux rustls) compiles C even under a check-only pass; soldr
         # supplies the glibc and musl cross compilers, so none is installed.
         run: soldr lint rust --check --cross-dylint
+
+      - name: Soldr lint (Python, GATE-020 ruff check and format)
+        run: soldr lint python --check
 
   # Job id MUST be exactly "platform-build" (ci_lint gate's required-job-id
   # convention). One Linux job per non-default-platform lane still needing
