@@ -76,7 +76,7 @@ lanes = ["fast"]
 
 [[gate.replay.jobs]]
 source-job = "ci.yml:pool"
-lanes = ["fast"]
+lanes = ["precheck", "fast"]
 
 [[gate.replay.jobs]]
 source-job = "ci.yml:fast"
