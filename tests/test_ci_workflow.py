@@ -30,8 +30,9 @@ def test_lint_job_leases_a_pool_runner() -> None:
     ):
         assert f"          {line}\n" in selector, line
     # The Dell fallback must never be offered to a fork's pull request.
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in (
-        selector.split("\n    runs-on:", 1)[0]
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository"
+        in (selector.split("\n    runs-on:", 1)[0])
     )
     lint = _job("dylint")
     assert re.search(r"(?m)^    needs: \[.*\bpool-lint\b.*\]$", lint)
