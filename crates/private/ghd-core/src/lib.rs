@@ -6,6 +6,11 @@
 //! - [`cli`]: the gh-compatible command surface (`ghd pr view`, `ghd stats`)
 //! - [`fields`]: the `gh pr view --json` fields ghd can answer
 //! - [`graphql`]: `ghd api graphql`, gh's `-f`/`-F` argument shape
+//! - [`rest`]: the safe REST read grammar; ambiguous shapes remain native `gh`
+//! - [`snapshot`]: repository snapshots that share one GraphQL selection
+//! - [`cache_policy`]: explicit per-command freshness
+//! - [`coherence`]: the shared write journal that fences cached responses
+//! - [`governor`]: budget floors and provider cooldowns
 //!
 //! No async runtime and no TLS live here, so a warm `ghd` invocation costs
 //! one loopback round trip. The daemon itself is `ghd-daemon`.
