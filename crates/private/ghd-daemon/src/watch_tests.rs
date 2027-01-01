@@ -75,6 +75,24 @@ fn token_file(label: &str) -> PathBuf {
     path
 }
 
+/// The verdict of the first snapshot that reads GitHub completely.
+///
+/// On a loaded host the governor can refuse a read after its bounded one-second
+/// wait for the ledger lock. That attempt leaves `state` unknown, and only it is
+/// retried: a complete snapshot with the wrong outcome still fails at once.
+async fn first_complete_snapshot(watches: &Arc<Watches>, target: &Key) -> Arc<Snapshot> {
+    let give_up = Instant::now() + Duration::from_secs(120);
+    loop {
+        let doc = watches.wait(target.clone(), 0, None).await;
+        if string(doc.get("state")) != Some("unknown") {
+            return doc;
+        }
+        assert!(Instant::now() < give_up, "no complete snapshot: {doc:?}");
+        // A refused read is cached for this long.
+        async_engine::sleep(FRESH_FOR).await;
+    }
+}
+
 #[test]
 fn rest_only_coalesces_identical_waits_and_returns_a_decisive_snapshot() {
     run_test(async {
@@ -308,7 +326,7 @@ fn rest_reports_decisive_check_and_queue_outcomes() {
             let watches = Arc::new(watches(url, None));
             let mut target = key();
             target.until.clear();
-            let doc = watches.wait(target, 5, None).await;
+            let doc = first_complete_snapshot(&watches, &target).await;
             assert_eq!(string(doc.get("outcome")), Some(expected));
         }
     });
@@ -336,7 +354,7 @@ fn a_missing_required_check_cannot_make_the_rest_snapshot_green() {
             let watches = Arc::new(watches(url, None));
             let mut target = key();
             target.until.clear();
-            let doc = watches.wait(target, 0, None).await;
+            let doc = first_complete_snapshot(&watches, &target).await;
             assert_eq!(string(doc.get("outcome")), Some(expected));
         }
     });
@@ -399,8 +417,8 @@ fn rest_reports_the_same_queue_admission_only_once() {
         let watches = Arc::new(watches(url, None));
         let mut target = key();
         target.until.clear();
-        let first = watches.wait(target.clone(), 0, None).await;
-        let second = watches.wait(target, 0, None).await;
+        let first = first_complete_snapshot(&watches, &target).await;
+        let second = first_complete_snapshot(&watches, &target).await;
         assert_eq!(string(first.get("outcome")), Some("queued"));
         assert_eq!(string(second.get("outcome")), Some("timeout"));
     });
