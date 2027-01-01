@@ -70,12 +70,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
       - name: Verify local gate and decide per-job skips
         id: verify
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: .ci-lint
         run: python3 -P -m ci_lint local-gate verify --repo . --trust --github-output
 
@@ -140,7 +141,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -199,7 +200,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -272,7 +273,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -554,7 +555,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -658,7 +659,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -783,7 +784,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -899,7 +900,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -1027,7 +1028,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -1128,7 +1129,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -1196,7 +1197,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -1264,7 +1265,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -1325,7 +1326,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
@@ -1374,7 +1375,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
+          ref: 0be03ae22910d4dbcae02a4211e305dc239fb508
           path: .ci-lint
           persist-credentials: false
 
