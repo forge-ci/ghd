@@ -72,6 +72,9 @@ codegen-units = 256
 # cfg(target_os = "macos") branch against each of these, not just the host
 # — see zackees/ci.yml#6 comment 1 (soldr#3378).
 [workspace.metadata.soldr]
+# The root builds on a nightly, but the published crates keep a stable MSRV:
+# soldr rejects `#![feature(...)]` in workspace crates.
+allow_features = []
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",

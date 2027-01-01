@@ -21,15 +21,8 @@ inputs:
     default: "false"
   dylint-toolchain:
     description: >-
-      Forwarded to setup-soldr's `dylint-toolchain`. Leave empty to let
-      setup-soldr auto-map this workspace's stable channel to a catalogued
-      nightly; set explicitly when that auto-mapped nightly has no
-      catalogued Dylint driver asset (confirmed for this workspace: the
-      auto-mapped nightly-2026-02-28 has none, but nightly-2026-08-15
-      does -- see `dylints/platform_boundary/rust-toolchain.toml`'s
-      comment and zackees/clud's working `_dylint.yml` for the working
-      pattern this mirrors). MUST equal every Dylint library's own pinned
-      nightly exactly.
+      Forwarded to setup-soldr's `dylint-toolchain`. Set it to the root
+      rust-toolchain.toml nightly, which every Dylint library also pins.
     required: false
     default: ""
   prebuild-deps:
