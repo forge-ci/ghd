@@ -9,20 +9,29 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
 
-def _input(step: str, name: str) -> str | None:
-    match = re.search(rf"^          {name}: (.+)$", step, re.MULTILINE)
-    return match[1].strip() if match else None
+def _job(name: str) -> str:
+    match = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  (?:[\w-]+:|#)|\Z)", WORKFLOW)
+    assert match, name
+    return match[1]
 
 
-def test_pool_select_can_select_the_pool() -> None:
-    """pool-select sends every job to a hosted runner unless `onboarded-labels`
-    equals `labels` (GEN-034/GEN-040)."""
-    steps = re.split(r"(?m)^      - ", WORKFLOW)
-    selects = [step for step in steps if "/actions/pool-select@" in step]
-    assert selects
-    for step in selects:
-        assert _input(step, "labels"), step
-        assert _input(step, "onboarded-labels") == _input(step, "labels"), step
+def test_lint_job_leases_a_pool_runner() -> None:
+    """The shared `pool` job cannot select the pool (no runner token, and
+    SEC-002 grants `id-token: write` only to a lease-only selector), so the
+    lint job takes its own lease (GEN-034/GEN-040)."""
+    selector = _job("pool-lint")
+    assert re.search(r"(?m)^      id-token: write$", selector)
+    for line in (
+        "source: lease",
+        "lease-job: dylint",
+        "labels: ${{ vars.FORGE_POOL_LABELS }}",
+        "onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}",
+        "fallback: ubuntu-24.04",
+    ):
+        assert f"          {line}\n" in selector, line
+    lint = _job("dylint")
+    assert re.search(r"(?m)^    needs: \[.*\bpool-lint\b.*\]$", lint)
+    assert "needs.pool-lint.outputs.runs-on" in lint
 
 
 def test_lint_uses_soldr_c_cross_compilers() -> None:

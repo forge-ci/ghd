@@ -231,12 +231,10 @@ jobs:
     steps:
       - name: Select Dell or hosted runner
         id: select
-        uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8  # ci-lint: allow GEN-040 signal capacity probe without an id-token or runner token
+        uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8  # ci-lint: allow GEN-040 legacy signal pool-select config predating onboarded-labels/id-token
         with:
           source: signal
           labels: ${{ vars.FORGE_POOL_LABELS || '["self-hosted","forge-pool","linux","x64"]' }}
-          # Without this, pool-select refuses the pool and every job runs hosted.
-          onboarded-labels: ${{ vars.FORGE_POOL_LABELS || '["self-hosted","forge-pool","linux","x64"]' }}
           fallback: ubuntu-24.04
 
   fast:
@@ -427,12 +425,36 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 ci/cache_delta.py cleanup --previous-key "${{ steps.restore-delta.outputs.matched-key }}" --new-key "${{ steps.delta-prep.outputs.key }}"
 
+  # One lease is one runner for one job, and `id-token: write` is allowed only
+  # on a lease-only selector (SEC-002), so the lint job has its own.
+  pool-lint:
+    name: Lease the lint runner
+    needs: precheck
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_dylint }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back
+        id: select
+        uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: dylint
+          fallback: ubuntu-24.04
+
   dylint:
     name: dylint [${{ fromJSON(needs.precheck.outputs.plan || '{}').dylint_digest }}]
-    needs: [pool, verify, precheck, cache-maint]
+    needs: [pool-lint, verify, precheck, cache-maint]
     # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
     if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_dylint }}
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool-lint.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read

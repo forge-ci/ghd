@@ -272,7 +272,7 @@ setup-uv          = { require = { save-cache = "plan" } }
 # mock-publish token -- SEC-002 additionally always requires that grant
 # be paired with `environment: pypi` on the `publish` job specifically,
 # allowlisted here or not.
-permissions       = { "actions: write" = ["cache-maint", "precheck", "fast", "cache-janitor", "prepare", "release-handoff"], "contents: write" = ["github-release"], "id-token: write" = ["publish"], "pull-requests: read" = ["reuse-decision"] }
+permissions       = { "actions: write" = ["cache-maint", "precheck", "fast", "cache-janitor", "prepare", "release-handoff"], "contents: write" = ["github-release"], "id-token: write" = ["publish", "pool-lint"], "pull-requests: read" = ["reuse-decision"] }
 tools             = ["soldr", "uv", "python3", "yq", "git", "gh"]
 secrets           = []
 platform-selector = "crates/private/ghd-platform/src/lib.rs"   # the ONE file allowed to select on host
