@@ -43,10 +43,18 @@ pub(crate) fn open(
     }
 }
 
-async fn load(state: &State, key: &str, epoch: u64) -> io::Result<Option<Body>> {
-    if crate::policy::current().bypass {
-        return Ok(None);
+/// A write that overtakes a read only means its answer cannot be stored.
+fn unless_overtaken<T: Default>(error: io::Error) -> io::Result<T> {
+    match error.kind() {
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => Ok(T::default()),
+        _ => Err(error),
     }
+}
+
+async fn load(state: &State, key: &str, epoch: Option<u64>) -> io::Result<Option<Body>> {
+    let Some(epoch) = epoch.filter(|_| !crate::policy::current().bypass) else {
+        return Ok(None);
+    };
     let Some(store) = &state.disk else {
         return Ok(None);
     };
@@ -54,7 +62,8 @@ async fn load(state: &State, key: &str, epoch: u64) -> io::Result<Option<Body>> 
     let key = key.to_owned();
     let bytes = kernal_api::async_engine::launch_blocking(move || store.get(&key, epoch))
         .await
-        .map_err(io::Error::other)??;
+        .map_err(io::Error::other)?
+        .or_else(unless_overtaken)?;
     bytes
         .map(|bytes| Body::decode(bytes.as_slice()).map_err(io::Error::other))
         .transpose()
@@ -72,6 +81,7 @@ async fn save(state: &State, key: &str, epoch: u64, body: Body) -> io::Result<()
     kernal_api::async_engine::launch_blocking(move || store.put(&key, body.encode_to_vec(), epoch))
         .await
         .map_err(io::Error::other)?
+        .or_else(unless_overtaken)
 }
 
 pub(crate) async fn forget(state: &State, key: &str, epoch: u64) -> io::Result<()> {
@@ -83,9 +93,14 @@ pub(crate) async fn forget(state: &State, key: &str, epoch: u64) -> io::Result<(
     kernal_api::async_engine::launch_blocking(move || store.remove(&key, epoch))
         .await
         .map_err(io::Error::other)?
+        .or_else(unless_overtaken)
 }
 
-pub(crate) async fn restore_pr(state: &State, key: &str, epoch: u64) -> io::Result<Option<Entry>> {
+pub(crate) async fn restore_pr(
+    state: &State,
+    key: &str,
+    epoch: Option<u64>,
+) -> io::Result<Option<Entry>> {
     let Some(body) = load(state, key, epoch).await? else {
         return Ok(None);
     };
@@ -124,7 +139,7 @@ pub(crate) async fn save_pr(state: &State, key: &str, epoch: u64, entry: &Entry)
 pub(crate) async fn restore_gh(
     state: &State,
     key: &str,
-    epoch: u64,
+    epoch: Option<u64>,
 ) -> io::Result<Option<gh_reads::Entry>> {
     let Some(body) = load(state, key, epoch).await? else {
         return Ok(None);
@@ -135,6 +150,8 @@ pub(crate) async fn restore_gh(
         validated: None,
         etag: Some(body.etag),
         ttl: Duration::from_millis(body.ttl_ms),
+        // Never validated here, so no epoch makes it fresh.
+        epoch: 0,
     }))
 }
 
@@ -168,7 +185,7 @@ pub(crate) async fn save_gh(
 pub(crate) async fn restore_rest(
     state: &State,
     key: &str,
-    epoch: u64,
+    epoch: Option<u64>,
 ) -> io::Result<Option<rest_reads::Entry>> {
     let Some(body) = load(state, key, epoch).await? else {
         return Ok(None);
@@ -179,6 +196,7 @@ pub(crate) async fn restore_rest(
         etag: Some(body.etag),
         ttl: Duration::from_millis(body.ttl_ms),
         validated: None,
+        epoch: 0,
     }))
 }
 

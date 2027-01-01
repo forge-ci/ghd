@@ -1,6 +1,6 @@
 //! Shared headless read cache over canonical JSON resources or exact gh bytes.
 
-use super::server::{State, read_epoch};
+use super::server::{State, current, reading};
 use crate::{gh_executor, gh_render, run_collection};
 use ghd_core::{
     proto::{GhReadRequest, GhReadResponse},
@@ -18,6 +18,8 @@ pub struct Entry {
     pub validated: Option<Instant>,
     pub etag: Option<String>,
     pub ttl: Duration,
+    /// Entries from an earlier epoch need a 304 before they are served.
+    pub epoch: u64,
 }
 
 fn reply(status: u16, response: GhReadResponse) -> Response {
@@ -77,7 +79,7 @@ pub async fn handle(state: &State, body: &[u8]) -> Response {
         Ok(request) => request,
         Err(error) => return failed(400, error),
     };
-    match run(state, &request).await {
+    match reading(state, |epoch| run(state, &request, epoch)).await {
         Ok(response) => {
             state.control.answer(&response.source);
             reply(200, response)
@@ -112,12 +114,15 @@ fn validated_plan(state: &State, request: &GhReadRequest) -> io::Result<ReadPlan
     deprecated,
     reason = "concurrent gh reads share one in-flight cache refresh"
 )]
-async fn run(state: &State, request: &GhReadRequest) -> io::Result<GhReadResponse> {
+async fn run(
+    state: &State,
+    request: &GhReadRequest,
+    epoch: Option<u64>,
+) -> io::Result<GhReadResponse> {
     let plan = validated_plan(state, request)?;
     if plan.rest.is_some() {
-        return crate::rest_reads::run(state, request, &plan).await;
+        return crate::rest_reads::run(state, request, &plan, epoch).await;
     }
-    let epoch = read_epoch(state).await?;
     let _admission = crate::retention::admit(state).await?;
     let key = crate::retention::key("gh", key(request, &plan).as_bytes());
     let slot = crate::retention::gh(state, &key).await;
@@ -130,6 +135,7 @@ async fn run(state: &State, request: &GhReadRequest) -> io::Result<GhReadRespons
         entry = crate::persistence::restore_gh(state, &key, epoch).await?;
     }
     if let Some(cached) = entry.as_ref()
+        && Some(cached.epoch) == epoch
         && cached.validated.is_some_and(|at| {
             at.elapsed()
                 < crate::policy::ttl(state.policy.resource(
@@ -141,12 +147,12 @@ async fn run(state: &State, request: &GhReadRequest) -> io::Result<GhReadRespons
         })
         && (!plan.resource || plan.project(&cached.response.stdout).is_ok())
     {
-        state.journal.confirm(epoch)?;
         let mut response = project(state, request, &plan, &cached.response).await?;
-        state.journal.confirm(epoch)?;
-        response.source = "fresh".into();
-        *retained = entry;
-        return Ok(response);
+        if current(state, epoch) {
+            response.source = "fresh".into();
+            *retained = entry;
+            return Ok(response);
+        }
     }
     let extra = entry
         .as_ref()
@@ -162,7 +168,6 @@ async fn run(state: &State, request: &GhReadRequest) -> io::Result<GhReadRespons
         ttl,
         store,
     } = fetch(state, request, &plan, &fetch_args, entry.as_ref()).await?;
-    state.journal.confirm(epoch)?;
     let checks_result = plan.kind == "pr"
         && plan.action == "checks"
         && (response.exit_code == 8
@@ -172,7 +177,9 @@ async fn run(state: &State, request: &GhReadRequest) -> io::Result<GhReadRespons
         return Ok(response);
     }
     let projected = project(state, request, &plan, &response).await?;
-    state.journal.confirm(epoch)?;
+    let Some(at) = epoch.filter(|_| current(state, epoch)) else {
+        return Ok(projected);
+    };
     let fields = if plan.resource {
         plan.fetch_fields
             .iter()
@@ -194,12 +201,15 @@ async fn run(state: &State, request: &GhReadRequest) -> io::Result<GhReadRespons
             validated: Some(Instant::now()),
             etag,
             ttl,
+            epoch: at,
         },
         store,
-        epoch,
+        at,
     )
     .await?;
-    *retained = entry;
+    if current(state, epoch) {
+        *retained = entry;
+    }
     Ok(projected)
 }
 
@@ -236,7 +246,6 @@ async fn retain(
     } else {
         crate::persistence::forget(state, key, epoch).await?;
     }
-    state.journal.confirm(epoch)?;
     Ok(entry)
 }
 
@@ -400,6 +409,7 @@ mod tests {
             validated: Some(Instant::now()),
             etag: Some("\"v1\"".into()),
             ttl: Duration::MAX,
+            epoch: 0,
         };
         let (response, etag) = revalidated(Some(&entry), None).expect("retained");
         assert_eq!(response.stdout, b"retained rows");

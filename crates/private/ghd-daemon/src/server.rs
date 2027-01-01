@@ -146,25 +146,43 @@ pub(crate) fn reconfigure_upstream_for_test(
     deprecated,
     reason = "epoch synchronization holds the cache epoch lock briefly to clear stale entries"
 )]
-async fn sync_epoch(state: &State, epoch: u64) -> io::Result<()> {
+async fn sync_epoch(state: &State, epoch: u64) -> bool {
     let mut current = state.cache_epoch.lock().await;
-    if *current > epoch {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "GitHub changed while starting the read; retry",
-        ));
-    }
-    if *current != epoch {
-        state.retained.lock().await.clear();
+    if *current < epoch {
+        state
+            .retained
+            .lock()
+            .await
+            .retain(crate::retention::CachedSlot::revalidates);
         *current = epoch;
     }
-    Ok(())
+    *current == epoch
 }
 
-pub(crate) async fn read_epoch(state: &State) -> io::Result<u64> {
-    let epoch = state.journal.epoch()?;
-    sync_epoch(state, epoch).await?;
-    Ok(epoch)
+/// The cache generation a read works in. `None` while a write is active or the
+/// journal cannot be trusted: then nothing cached is known to be current.
+async fn read_epoch(state: &State) -> Option<u64> {
+    let epoch = state.journal.epoch().ok()?;
+    sync_epoch(state, epoch).await.then_some(epoch)
+}
+
+/// Whether this read may still use or fill the shared cache. A read that a
+/// write overtook is a true answer for when it was asked, so it is returned,
+/// but it is not stored for anyone else.
+pub(crate) fn current(state: &State, epoch: Option<u64>) -> bool {
+    epoch.is_some_and(|epoch| state.journal.confirm(epoch).is_ok())
+}
+
+/// Run one read. Without an epoch it goes straight to this daemon's own host,
+/// exactly as `--no-cache` does, and shares nothing.
+pub(crate) async fn reading<T, F: Future<Output = T>>(
+    state: &State,
+    read: impl FnOnce(Option<u64>) -> F,
+) -> T {
+    let epoch = read_epoch(state).await;
+    let mut policy = crate::policy::current();
+    policy.bypass |= epoch.is_none();
+    crate::policy::CURRENT.scope(policy, read(epoch)).await
 }
 
 #[expect(
@@ -323,11 +341,15 @@ fn failure(status: u16, error: String) -> Response {
     )
 }
 
+pub(crate) async fn pr_view(state: &State, body: &[u8]) -> Response {
+    reading(state, |epoch| pr_view_at(state, body, epoch)).await
+}
+
 #[expect(
     deprecated,
     reason = "concurrent reads share one in-flight cache refresh"
 )]
-pub(crate) async fn pr_view(state: &State, body: &[u8]) -> Response {
+async fn pr_view_at(state: &State, body: &[u8], epoch: Option<u64>) -> Response {
     let Ok(req) = PrViewRequest::decode(body) else {
         return failure(400, "malformed request".into());
     };
@@ -355,10 +377,6 @@ pub(crate) async fn pr_view(state: &State, body: &[u8]) -> Response {
     if wanted.is_empty() {
         return failure(400, "at least one JSON field is required".into());
     }
-    let epoch = match read_epoch(state).await {
-        Ok(epoch) => epoch,
-        Err(error) => return failure(409, error.to_string()),
-    };
     state.reads.fetch_add(1, Ordering::Relaxed);
     let _admission = match crate::retention::admit(state).await {
         Ok(permit) => permit,
@@ -380,23 +398,29 @@ pub(crate) async fn pr_view(state: &State, body: &[u8]) -> Response {
             Err(error) => return failure(409, error.to_string()),
         }
     }
-    let result = read(state, &req, &wanted, &mut entry).await;
-    if let Err(error) = retain_pr(
-        state,
-        &key,
-        &slot,
-        &mut entry,
-        epoch,
-        result.as_ref().is_ok_and(|(_, source)| *source != "fresh"),
-    )
-    .await
-    {
-        return failure(409, error.to_string());
+    let mut result = read(state, &req, &wanted, &mut entry).await;
+    // Cached fields, even under a 304, may predate the write that came between.
+    if matches!(result, Ok((_, "fresh" | "revalidated"))) && !current(state, epoch) {
+        entry = None;
+        result = read(state, &req, &wanted, &mut entry).await;
     }
-    if let Err(error) = state.journal.confirm(epoch) {
-        return failure(409, error.to_string());
+    if let Some(at) = epoch.filter(|_| current(state, epoch)) {
+        if let Err(error) = retain_pr(
+            state,
+            &key,
+            &slot,
+            &mut entry,
+            at,
+            result.as_ref().is_ok_and(|(_, source)| *source != "fresh"),
+        )
+        .await
+        {
+            return failure(409, error.to_string());
+        }
+        if current(state, epoch) {
+            *retained = entry;
+        }
     }
-    *retained = entry;
     match result {
         Ok((fields, source)) => {
             state.control.answer(source);
@@ -573,7 +597,7 @@ fn graphql_failed(status: u16, error: String) -> Response {
 
 #[expect(
     deprecated,
-    reason = "GraphQL mutations clear the retained cache before upstream dispatch"
+    reason = "GraphQL mutations drop unverifiable entries before upstream dispatch"
 )]
 async fn graphql_write(state: &State, upstream_body: &[u8]) -> Response {
     let dispatch = match state
@@ -593,7 +617,11 @@ async fn graphql_write(state: &State, upstream_body: &[u8]) -> Response {
             return graphql_failed(409, error.to_string());
         }
     };
-    state.retained.lock().await.clear();
+    state
+        .retained
+        .lock()
+        .await
+        .retain(crate::retention::CachedSlot::revalidates);
     match state
         .upstream
         .graphql_dispatched(crate::transport::Effect::Write, upstream_body, dispatch)
@@ -618,11 +646,15 @@ async fn graphql_write(state: &State, upstream_body: &[u8]) -> Response {
     }
 }
 
+pub(crate) async fn graphql(state: &State, body: &[u8]) -> Response {
+    reading(state, |epoch| graphql_at(state, body, epoch)).await
+}
+
 #[expect(
     deprecated,
     reason = "concurrent GraphQL calls share one in-flight cache refresh"
 )]
-pub(crate) async fn graphql(state: &State, body: &[u8]) -> Response {
+async fn graphql_at(state: &State, body: &[u8], epoch: Option<u64>) -> Response {
     let Ok(req) = GraphqlRequest::decode(body) else {
         return graphql_failed(400, "malformed request".into());
     };
@@ -645,10 +677,6 @@ pub(crate) async fn graphql(state: &State, body: &[u8]) -> Response {
     if operation == gql::Operation::Write {
         return graphql_write(state, &upstream_body).await;
     }
-    let epoch = match read_epoch(state).await {
-        Ok(epoch) => epoch,
-        Err(error) => return graphql_failed(409, error.to_string()),
-    };
     let _admission = match crate::retention::admit(state).await {
         Ok(permit) => permit,
         Err(error) => return graphql_failed(429, error.to_string()),
@@ -663,21 +691,17 @@ pub(crate) async fn graphql(state: &State, body: &[u8]) -> Response {
     if let Some((json, at)) = entry.as_ref()
         && at.elapsed()
             < crate::policy::ttl(state.policy.command("api", "graphql", state.fresh_for))
+        && current(state, epoch)
     {
         state.graphql_fresh.fetch_add(1, Ordering::Relaxed);
-        return match state.journal.confirm(epoch) {
-            Ok(()) => graphql_answer(state, json.clone(), "fresh"),
-            Err(error) => graphql_failed(409, error.to_string()),
-        };
+        return graphql_answer(state, json.clone(), "fresh");
     }
     match state.upstream.graphql_raw(&upstream_body).await {
         Ok((status, json)) => {
-            if let Err(error) = state.journal.confirm(epoch) {
-                return graphql_failed(409, error.to_string());
-            }
             // Only a clean answer is reused; errors (rate limits) are not.
             if status == 200
                 && gql::errors(&json).is_none()
+                && current(state, epoch)
                 && crate::retention::reserve(
                     state,
                     &key,

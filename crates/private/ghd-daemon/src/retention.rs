@@ -17,6 +17,12 @@ pub(crate) enum CachedSlot {
 }
 
 impl CachedSlot {
+    /// After a write, a slot is worth keeping only if GitHub can confirm its
+    /// exact bytes by ETag. A PR's REST ETag does not cover GraphQL fields.
+    pub(crate) fn revalidates(&self) -> bool {
+        matches!(self, Self::Gh(_) | Self::Rest(_))
+    }
+
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Pr(a), Self::Pr(b)) => Arc::ptr_eq(a, b),
