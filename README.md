@@ -271,6 +271,13 @@ An authorized 304 does not consume GitHub's primary rate limit. `--timeout`
 defaults to 1800 seconds, its maximum, and applies across all wait phases. Use
 `--timeout 0` for one snapshot capped at eight seconds.
 
+A wait stops polling when the REST budget is low or GitHub asked for a
+cooldown, and resumes by itself. If the deadline comes first, the outcome is
+still `timeout` with exit code 4, and the JSON also has `reason`
+(`github_budget_low` or `github_cooldown`) and `retry_after_seconds`. Without a
+`reason`, ghd was still watching and the condition was simply not met, or
+GitHub could not be reached.
+
 Opt-in Signal waits have a three-second readiness limit and a five-second
 limit per long poll. An unavailable endpoint, silent response, or unknown
 state falls back to REST. `waits_degraded` counts those fallbacks.

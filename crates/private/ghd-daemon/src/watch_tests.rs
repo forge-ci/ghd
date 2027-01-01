@@ -567,3 +567,64 @@ fn finished_runs_are_never_paired_with_an_older_cached_check_list() {
         assert_eq!(string(second.get("outcome")), Some("failure"));
     });
 }
+
+fn with_headers(status: u16, body: &[u8], headers: &[(&str, &str)]) -> Response {
+    headers
+        .iter()
+        .fold(error(status, body), |response, (name, value)| {
+            response.with_header(name, value).expect("fixture header")
+        })
+}
+
+/// The seconds a wait tells its caller to hold off, if it paused for `reason`.
+fn paused_for(doc: &Snapshot, reason: &str) -> u64 {
+    assert_eq!(string(doc.get("outcome")), Some("timeout"), "{doc:?}");
+    assert_eq!(string(doc.get("reason")), Some(reason), "{doc:?}");
+    let Some(Value::Unsigned(seconds)) = doc.get("retry_after_seconds") else {
+        panic!("no retry_after_seconds: {doc:?}");
+    };
+    *seconds
+}
+
+#[test]
+fn a_wait_held_back_by_the_budget_says_so() {
+    run_test(async {
+        let (url, _server) = serve(|request: Request| {
+            assert_eq!(request.path(), "/repos/owner/repo/pulls/7");
+            std::future::ready(with_headers(
+                200,
+                br#"{"state":"open","merged":false,"head":{"sha":"0123456789abcdef0123456789abcdef01234567"}}"#,
+                &[
+                    ("x-ratelimit-resource", "core"),
+                    ("x-ratelimit-remaining", "200"),
+                    ("x-ratelimit-reset", "4102444800"),
+                ],
+            ))
+        })
+        .await;
+        let watches = Arc::new(watches(url, None));
+        let mut target = key();
+        target.until = "checks_done".into();
+        let doc = watches.wait(target, 0, None).await;
+        assert!(paused_for(&doc, "github_budget_low") > 3600);
+    });
+}
+
+#[test]
+fn a_throttled_wait_is_paused_rather_than_forbidden() {
+    run_test(async {
+        for status in [403, 429] {
+            let (url, _server) = serve(move |_| {
+                std::future::ready(with_headers(status, b"{}", &[("retry-after", "120")]))
+            })
+            .await;
+            let watches = Arc::new(watches(url, None));
+            let doc = watches.wait(key(), 0, None).await;
+            let first = paused_for(&doc, "github_cooldown");
+            assert!((60..=121).contains(&first), "HTTP {status}: {first}");
+            // A later poll is refused before it reaches GitHub and still says why.
+            let doc = watches.wait(key(), 1, None).await;
+            paused_for(&doc, "github_cooldown");
+        }
+    });
+}

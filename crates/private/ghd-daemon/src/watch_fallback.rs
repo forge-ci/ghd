@@ -3,10 +3,12 @@
 use crate::decisive;
 use crate::upstream::Upstream;
 use crate::watch::{Key, string};
+use ghd_core::governor::Refusal;
 use kernal_api::async_engine::{self, Mutex};
 use kernal_api::json::{self, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -49,16 +51,57 @@ pub(crate) enum SnapshotError {
     Missing,
     Forbidden,
     NoAuth,
+    /// ghd stopped asking on purpose, to keep or respect a GitHub limit.
+    Paused(Pause),
     Unavailable,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Pause {
+    reason: &'static str,
+    until: u64,
+}
+
+impl Pause {
+    /// Say in the wait's answer that it stopped polling, and when to retry.
+    pub fn note(self, doc: &mut Object) {
+        doc.insert("reason".into(), Value::String(self.reason.into()));
+        let left = self.until.saturating_sub(now()).max(1);
+        doc.insert("retry_after_seconds".into(), Value::Unsigned(left));
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 impl SnapshotError {
+    /// The governor's refusals say when reads resume; other errors do not.
+    fn from_dispatch(error: &io::Error) -> Self {
+        let refusal = error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<Refusal>());
+        match refusal {
+            Some(Refusal::Cooldown(until)) => Self::Paused(Pause {
+                reason: "github_cooldown",
+                until: *until,
+            }),
+            Some(Refusal::Budget(until)) => Self::Paused(Pause {
+                reason: "github_budget_low",
+                until: *until,
+            }),
+            None => Self::Unavailable,
+        }
+    }
+
     pub fn response(self, key: &Key) -> Option<Object> {
         let (outcome, reason, status) = match self {
             Self::Missing => ("target_unavailable", "github_not_found", 404),
             Self::Forbidden => ("target_unavailable", "github_forbidden", 403),
             Self::NoAuth => ("no_auth", "github_auth_required", 401),
-            Self::Unavailable => return None,
+            Self::Paused(_) | Self::Unavailable => return None,
         };
         let mut doc = key.snapshot();
         doc.insert("outcome".into(), Value::String(outcome.into()));
@@ -103,13 +146,21 @@ impl Fallback {
         self.degraded.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn budget_available(&self) -> bool {
+    /// Polling leaves the last units of the REST budget to other commands.
+    fn budget_pause(&self) -> Option<Pause> {
         let counters = &self.upstream.counters;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let reset = counters.core_reset.load(Ordering::Relaxed);
-        reset <= now as i64 || counters.core_remaining.load(Ordering::Relaxed) >= CORE_FLOOR
+        let until = u64::try_from(counters.core_reset.load(Ordering::Relaxed)).unwrap_or(0);
+        let low = counters.core_remaining.load(Ordering::Relaxed) < CORE_FLOOR;
+        (low && until > now()).then_some(Pause {
+            reason: "github_budget_low",
+            until,
+        })
+    }
+
+    /// Whether the answer GitHub just gave was a rate limit.
+    async fn throttled(&self) -> Option<SnapshotError> {
+        let error = SnapshotError::from_dispatch(&self.upstream.held_back().await?);
+        matches!(error, SnapshotError::Paused(_)).then_some(error)
     }
 
     #[expect(
@@ -149,8 +200,8 @@ impl Fallback {
         }
         let _permit = self.reads.acquire().await;
         // The first target read always checks the caller's access.
-        if !initial_target && !self.budget_available() {
-            return Err(Unavailable);
+        if !initial_target && let Some(pause) = self.budget_pause() {
+            return Err(SnapshotError::Paused(pause));
         }
         entry.attempted = None;
         entry.requested = Some(Instant::now());
@@ -161,7 +212,14 @@ impl Fallback {
         let at = Instant::now();
         entry.attempted = Some(at);
         entry.error = Some(Unavailable);
-        let (status, etag, body) = response.map_err(|_| Unavailable)?;
+        let (status, etag, body) = match response {
+            Ok(answer) => answer,
+            Err(error) => {
+                let error = SnapshotError::from_dispatch(&error);
+                entry.error = Some(error);
+                return Err(error);
+            }
+        };
         entry.error = match status {
             200 => {
                 let Ok(value) = json::parse(&body) else {
@@ -178,7 +236,9 @@ impl Fallback {
             }
             304 => None,
             401 => Some(SnapshotError::NoAuth),
-            403 => Some(SnapshotError::Forbidden),
+            // GitHub also answers 403 when it throttles, which is not a refusal.
+            403 => self.throttled().await.or(Some(SnapshotError::Forbidden)),
+            429 => self.throttled().await.or(Some(Unavailable)),
             404 => Some(SnapshotError::Missing),
             _ => Some(Unavailable),
         };
@@ -362,7 +422,7 @@ impl Fallback {
         } else if pending {
             unresolved
         } else if let Some(pr) = pr {
-            if self.required_passed(api, pr, &checks, &statuses).await {
+            if self.required_passed(api, pr, &checks, &statuses).await? {
                 "matched"
             } else {
                 unresolved
@@ -390,18 +450,18 @@ impl Fallback {
         pr: &Object,
         checks: &[Object],
         statuses: &[Object],
-    ) -> bool {
+    ) -> Result<bool, SnapshotError> {
         if matches!(pr.get("draft"), Some(Value::Bool(true))) {
-            return false;
+            return Ok(false);
         }
         if matches!(
             string(pr.get("mergeable_state")),
             Some("clean" | "unstable")
         ) {
-            return true;
+            return Ok(true);
         }
         let Some(base) = object(pr.get("base")).and_then(|base| string(base.get("ref"))) else {
-            return false;
+            return Ok(false);
         };
         let branch = encode_segment(base);
         let (classic, rules) = async_engine::join(
@@ -409,8 +469,11 @@ impl Fallback {
             Box::pin(self.inventory(format!("{api}/rules/branches/{branch}"), "items")),
         )
         .await;
-        let (Ok(classic), Ok(rules)) = (classic, rules) else {
-            return false;
+        let (classic, rules) = match (classic, rules) {
+            (Ok(classic), Ok(rules)) => (classic, rules),
+            (Err(paused @ SnapshotError::Paused(_)), _)
+            | (_, Err(paused @ SnapshotError::Paused(_))) => return Err(paused),
+            _ => return Ok(false),
         };
         let classic = object(classic.get("protection"))
             .and_then(|protection| object(protection.get("required_status_checks")));
@@ -423,11 +486,11 @@ impl Fallback {
             .flat_map(|parameters| array(parameters.get("required_status_checks")));
         let requirements: Vec<_> = classic_checks.iter().chain(rule_checks).collect();
         if requirements.is_empty() && contexts.is_empty() {
-            return !rules
+            return Ok(!rules
                 .iter()
-                .any(|rule| string(rule.get("type")) == Some("workflows"));
+                .any(|rule| string(rule.get("type")) == Some("workflows")));
         }
-        requirements.iter().all(|requirement| {
+        Ok(requirements.iter().all(|requirement| {
             let Some(requirement) = object(Some(requirement)) else {
                 return false;
             };
@@ -444,7 +507,7 @@ impl Fallback {
         }) && contexts.iter().all(|context| {
             string(Some(context))
                 .is_some_and(|context| context_passed(context, None, checks, statuses))
-        })
+        }))
     }
 
     async fn inventory(&self, path: String, member: &str) -> Result<Vec<Object>, SnapshotError> {

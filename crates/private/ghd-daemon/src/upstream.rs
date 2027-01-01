@@ -99,6 +99,14 @@ impl Upstream {
         Ok((status, etag, policy))
     }
 
+    /// Why the governor would hold back the next REST read, if it would.
+    pub(crate) async fn held_back(&self) -> Option<io::Error> {
+        self.control
+            .enter("core", false, false, crate::governance::Event::Http)
+            .await
+            .err()
+    }
+
     pub(crate) async fn conditional_get(
         &self,
         path: &str,

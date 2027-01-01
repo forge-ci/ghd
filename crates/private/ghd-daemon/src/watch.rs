@@ -2,7 +2,7 @@
 
 use crate::decisive;
 use crate::upstream::Upstream;
-use crate::watch_fallback::{FRESH_FOR, Fallback, SNAPSHOT_LIMIT};
+use crate::watch_fallback::{FRESH_FOR, Fallback, Pause, SNAPSHOT_LIMIT, SnapshotError};
 use ghd_core::env::{self, EnvKey};
 use ghd_core::json_codec;
 use ghd_core::proto::WaitRequest;
@@ -397,35 +397,47 @@ impl Watches {
         let initial = self.snapshot(key, deadline, true).await;
         let authorized = initial
             .as_ref()
-            .is_some_and(|doc| string(doc.get("outcome")) == Some("timeout"));
-        let latest = initial.unwrap_or_else(|| key.snapshot());
+            .is_ok_and(|doc| string(doc.get("outcome")) == Some("timeout"));
+        let (latest, pause) = match initial {
+            Ok(doc) => (doc, None),
+            Err(pause) => (key.snapshot(), pause),
+        };
         if snapshot_only || string(latest.get("outcome")) != Some("timeout") {
-            return latest;
+            return noted(latest, pause);
         }
         let sampled_at = Instant::now();
         if let Some(origin) = origin.filter(|_| authorized)
             && !self.fallback.reported_queue(key).await
         {
-            let mut rest = Box::pin(self.poll_rest(key, deadline, latest.clone(), self.poll_start));
+            let mut rest =
+                Box::pin(self.poll_rest(key, deadline, (latest.clone(), pause), self.poll_start));
             let mut signal = Box::pin(self.signal.wait(key, origin, deadline));
             match kernal_api::biased_race!((rest.as_mut()), (signal.as_mut())).await {
                 BiasedRace2::First(doc) | BiasedRace2::Second(Some(doc)) => return doc,
                 BiasedRace2::Second(None) => self.fallback.signal_fallback(),
             }
             let delay = FRESH_FOR.saturating_sub(sampled_at.elapsed());
-            return self.poll_rest(key, deadline, latest, delay).await;
+            return self.poll_rest(key, deadline, (latest, pause), delay).await;
         }
-        self.poll_rest(key, deadline, latest, self.poll_start).await
+        self.poll_rest(key, deadline, (latest, pause), self.poll_start)
+            .await
     }
 
-    async fn snapshot(&self, key: &Key, deadline: Instant, initial: bool) -> Option<Snapshot> {
+    /// One snapshot, or why there is none when ghd held the read back.
+    async fn snapshot(
+        &self,
+        key: &Key,
+        deadline: Instant,
+        initial: bool,
+    ) -> Result<Snapshot, Option<Pause>> {
         let limit = deadline
             .saturating_duration_since(Instant::now())
             .min(SNAPSHOT_LIMIT);
         match async_engine::timeout(limit, Box::pin(self.fallback.snapshot(key, initial))).await {
-            Ok(Ok(doc)) => Some(doc),
-            Ok(Err(err)) => err.response(key),
-            Err(_) => None,
+            Ok(Ok(doc)) => Ok(doc),
+            Ok(Err(SnapshotError::Paused(pause))) => Err(Some(pause)),
+            Ok(Err(err)) => err.response(key).ok_or(None),
+            Err(_) => Err(None),
         }
     }
 
@@ -433,7 +445,7 @@ impl Watches {
         &self,
         key: &Key,
         deadline: Instant,
-        mut latest: Snapshot,
+        (mut latest, mut pause): (Snapshot, Option<Pause>),
         first_delay: Duration,
     ) -> Snapshot {
         let mut next = Instant::now() + first_delay;
@@ -445,20 +457,26 @@ impl Watches {
         while next < deadline {
             async_engine::sleep(next.saturating_duration_since(Instant::now())).await;
             if Instant::now() >= deadline {
-                return latest;
+                break;
             }
-            if let Some(doc) = self.snapshot(key, deadline, false).await {
-                latest = doc;
-                if string(latest.get("outcome")) != Some("timeout") {
-                    return latest;
-                }
+            match self.snapshot(key, deadline, false).await {
+                Ok(doc) if string(doc.get("outcome")) != Some("timeout") => return doc,
+                Ok(doc) => (latest, pause) = (doc, None),
+                Err(why) => pause = why,
             }
             next = Instant::now() + interval;
             interval = (interval * 2).min(POLL_MAX);
         }
         async_engine::sleep(deadline.saturating_duration_since(Instant::now())).await;
-        latest
+        noted(latest, pause)
     }
+}
+
+fn noted(mut doc: Snapshot, pause: Option<Pause>) -> Snapshot {
+    if let Some(pause) = pause {
+        pause.note(&mut doc);
+    }
+    doc
 }
 
 fn error(status: u16, body: &[u8]) -> Response {
