@@ -81,18 +81,23 @@ def test_caller_telemetry_preserves_shared_cached_bodies(
 @pytest.mark.parametrize(
     "resource_cli", [{"GHD_FRESH_MS": "0", "GHD_RATE_RESERVE": "100"}], indirect=True
 )
-def test_explicit_authority_read_can_use_positive_protected_reserve(
+def test_skipping_the_cache_gives_no_budget_privilege(
     resource_cli: ResourceCli,
 ) -> None:
     invoke, trace = resource_cli
     trace.with_name("quota-remaining").write_text("99", encoding="utf-8")
-    first = invoke("api", "fixture/body")
+    read = ("api", "fixture/body")
+    first = invoke(*read)
     assert first.returncode == 0, first.stderr
-    refused = invoke("api", "fixture/body")
-    assert refused.returncode != 0
-    essential = invoke("api", "fixture/body", "--header", "Cache-Control: no-cache")
-    assert essential.returncode == 0, essential.stderr
-    assert len(trace.read_text(encoding="utf-8").splitlines()) == 2
+    for refused in (
+        invoke(*read),
+        invoke(*read, "--header", "Cache-Control: no-cache"),
+        invoke("--no-cache", "gh", *read, native=True),
+    ):
+        assert refusal(refused)["reason"] == "github_budget_low"
+        assert "no-cache" not in refused.stderr
+    assert len(trace.read_text(encoding="utf-8").splitlines()) == 1
+    assert "--no-cache" not in invoke("--help", native=True).stdout
 
 
 @pytest.mark.parametrize("resource_cli", [{"GHD_RATE_RESERVE": "100"}], indirect=True)

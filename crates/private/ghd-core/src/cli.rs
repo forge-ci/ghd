@@ -28,7 +28,7 @@ usage:
   ghd daemon [start|stop|restart|status]                foreground or lifecycle
   ghd writers [clear]                                  writes that hold back the cache
   ghd cache stats|keys|flush                           inspect or invalidate
-  ghd [--no-cache] [--ttl MS] gh <read args...>         per-request cache control
+  ghd --ttl MS gh <read args...>                       per-request freshness limit
   ghd --wait SECONDS <command...>                       wait out a refusal (exit 75)
   ghd --version | --help";
 

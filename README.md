@@ -190,8 +190,10 @@ Daemon-managed upstream operations share four dispatch slots, with at most
 three routine operations so one remains available to essential work.
 `GHD_RATE_RESERVE` (default 0) protects that many estimated remaining units in
 each observed bucket. A known empty bucket still refuses calls at reserve 0.
-Daemon GraphQL writes and REST requests with explicit no-cache policy may use
-a positive reserve; they cannot bypass exhaustion or provider cooldown. Fresh
+Daemon GraphQL writes and `snapshot --fresh` may use a positive reserve; they
+cannot bypass exhaustion
+or provider cooldown. Skipping the cache, by option or by header, gives a read
+no extra budget. Fresh
 cache hits use no dispatch slot. A forced origin read fails explicitly when
 refused and never receives an old body as a fallback.
 
@@ -539,7 +541,8 @@ ghd --ttl 0 gh issue view 42 -R owner/repo --json title
 ```
 
 `--ttl MS` caps this request's freshness window; zero requires revalidation,
-which may use an existing validator. Neither option changes another caller's
+which may use an existing validator. Neither option lifts a limit or a
+cooldown, and a refused read stays refused; use `--wait` for that. Neither option changes another caller's
 defaults or extends origin freshness. Explicit bypass uses its own slot and
 requests HTTP revalidation on API fetches. Unsupported/interactive passthrough
 forms reject cache controls. Python `gh_read(args, no_cache=True)` and

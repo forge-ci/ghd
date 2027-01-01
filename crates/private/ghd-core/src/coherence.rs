@@ -244,7 +244,7 @@ impl Journal {
         if !record.active.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "GitHub write is active or uncertain; cached reads are fenced until its intent is resolved",
+                "a GitHub write is active; `ghd writers` lists it",
             ));
         }
         Ok(record.epoch)
