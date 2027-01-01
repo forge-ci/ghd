@@ -74,6 +74,18 @@ impl Writer {
 }
 
 impl Record {
+    /// A journal to replace one that is gone. Its epoch is the clock, which is
+    /// past any epoch counted from zero, so older cached data cannot match.
+    /// A write may still be running unseen, so one unproven intent stands in.
+    fn unknown_history(now: u64) -> Self {
+        Self {
+            version: VERSION,
+            epoch: now,
+            active: vec![now],
+            writers: Vec::new(),
+        }
+    }
+
     fn advance(&mut self) -> io::Result<()> {
         self.epoch = self
             .epoch
@@ -114,6 +126,24 @@ fn now() -> io::Result<u64> {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .map_err(io::Error::other)
+}
+
+/// One unresolved write, as shown to people.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriterStatus {
+    pub id: u64,
+    pub age_seconds: u64,
+    /// `running`, `leased` (ends by itself) or `unproven` (nobody can tell).
+    pub state: &'static str,
+    pub pids: Vec<u32>,
+}
+
+/// What [`Journal::clear_dead`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cleared {
+    pub writers: u64,
+    /// The journal or its lock was missing or unreadable, and was made anew.
+    pub repaired: bool,
 }
 
 pub struct WriteIntent {
@@ -168,7 +198,9 @@ impl Journal {
         lock.lock()?;
         let record = if created {
             if self.directory.join("journal").try_exists()? {
-                return Err(invalid("write journal lost its custody lock"));
+                return Err(invalid(
+                    "write journal lost its lock; run `ghd writers clear`",
+                ));
             }
             Record {
                 version: VERSION,
@@ -216,6 +248,75 @@ impl Journal {
             ));
         }
         Ok(record.epoch)
+    }
+
+    /// The writes that hold back the cache, oldest first.
+    pub fn writers(&self) -> io::Result<Vec<WriterStatus>> {
+        let now = now()?;
+        match self.epoch_at(now) {
+            Ok(_) => return Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+        let describe = |writer: Writer| {
+            let running = writer
+                .processes
+                .iter()
+                .any(|process| process.liveness() == Liveness::Running);
+            WriterStatus {
+                id: writer.id,
+                age_seconds: now.saturating_sub(writer.since),
+                state: match (writer.deadline, running) {
+                    (0, true) => "running",
+                    (0, false) => "unproven",
+                    _ => "leased",
+                },
+                pids: writer.processes.iter().map(Process::pid).collect(),
+            }
+        };
+        Ok(self.record()?.writers.into_iter().map(describe).collect())
+    }
+
+    /// Resolve writers that are proven gone, never a live one, and rebuild a
+    /// journal whose files were partly deleted or damaged.
+    pub fn clear_dead(&self) -> io::Result<Cleared> {
+        let now = now()?;
+        platform::fs::create_private_dir(&self.directory)?;
+        let path = self.directory.join("lock");
+        let had_lock = path.try_exists()?;
+        let had_journal = self.directory.join("journal").try_exists()?;
+        if !had_lock && !had_journal {
+            return Ok(Cleared {
+                writers: 0,
+                repaired: false,
+            });
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        lock.lock()?;
+        let (mut record, lost) = match self.record() {
+            Ok(record) => (record, false),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                (Record::unknown_history(now), true)
+            }
+            Err(error) => return Err(error),
+        };
+        let before = record.active.len();
+        record.recover(now)?;
+        self.save(&record)?;
+        Ok(Cleared {
+            writers: before.saturating_sub(record.active.len()) as u64,
+            repaired: lost || !had_lock,
+        })
     }
 
     /// How many active writers have named the command they started.
@@ -319,6 +420,58 @@ impl WriteIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_leaves_live_writers_and_removes_dead_ones() {
+        let fixture = Fixture::new();
+        let live = fixture.0.begin().expect("live writer");
+        let mut record = fixture.0.record().expect("journal");
+        record.active.push(9);
+        record.writers.push(Writer {
+            id: 9,
+            since: 1,
+            deadline: 2,
+            processes: Vec::new(),
+        });
+        fixture.0.save(&record).expect("a lease that ended");
+        let cleared = fixture.0.clear_dead().expect("clear");
+        assert_eq!(
+            cleared,
+            Cleared {
+                writers: 1,
+                repaired: false
+            }
+        );
+        let writers = fixture.0.writers().expect("list");
+        assert_eq!(writers.len(), 1);
+        assert_eq!(writers[0].state, "running");
+        assert_eq!(writers[0].pids, [std::process::id()]);
+        live.finish().expect("the live writer can still finish");
+        assert_eq!(fixture.0.writers().expect("list"), []);
+    }
+
+    #[test]
+    fn a_partly_deleted_journal_recovers_without_trusting_old_epochs() {
+        for lost in ["lock", "journal"] {
+            let fixture = Fixture::new();
+            fixture.0.begin().expect("begin").finish().expect("finish");
+            let old = fixture.0.epoch().expect("settled");
+            std::fs::remove_file(fixture.0.directory.join(lost)).expect("lose a file");
+            assert!(fixture.0.epoch().is_err(), "{lost}: fails closed");
+            assert!(fixture.0.begin().is_err(), "{lost}: writes are refused");
+            assert!(fixture.0.clear_dead().expect("repair").repaired, "{lost}");
+            if lost == "journal" {
+                assert!(
+                    fixture.0.epoch().is_err(),
+                    "a write may be running that the journal no longer names"
+                );
+                let later = now().expect("clock") + UNPROVEN_SECONDS + 1;
+                assert!(fixture.0.epoch_at(later).expect("settled") > old);
+            }
+            let write = fixture.0.begin().expect("writes work again");
+            write.finish().expect("finish");
+        }
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);

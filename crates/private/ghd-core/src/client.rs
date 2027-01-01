@@ -10,11 +10,13 @@
 
 use crate::endpoint::{self, Endpoint};
 use crate::env::{self, EnvKey};
+use crate::refusal::Refused;
 use crate::{identity::Identity, platform};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const START_DEADLINE: Duration = Duration::from_secs(5);
@@ -43,7 +45,39 @@ pub fn call_host(
     call_host_with_timeout(host, method, path, body, READ_TIMEOUT)
 }
 
+static WAIT_UNTIL: OnceLock<Instant> = OnceLock::new();
+
+/// Let this process wait, `limit` in total, for refused calls to be accepted.
+pub fn wait_out_refusals(limit: Duration) {
+    let _ = WAIT_UNTIL.set(Instant::now() + limit);
+}
+
+/// Repeat a refused call while the caller's own limit allows it. A refusal
+/// means the call was never sent, so this cannot run anything twice.
 fn call_host_with_timeout(
+    host: Option<&str>,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> io::Result<(u16, Vec<u8>)> {
+    loop {
+        let error = match call_once(host, method, path, body, timeout) {
+            Ok(reply) => return Ok(reply),
+            Err(error) => error,
+        };
+        let pause = crate::cli::refused(&error)
+            .map(|refused| Duration::from_secs(refused.retry_after_seconds()));
+        match (pause, WAIT_UNTIL.get()) {
+            (Some(pause), Some(until)) if Instant::now() + pause <= *until => {
+                std::thread::sleep(pause);
+            }
+            _ => return Err(error),
+        }
+    }
+}
+
+fn call_once(
     host: Option<&str>,
     method: &str,
     path: &str,
@@ -177,8 +211,18 @@ fn send_connected(
     stream.write_all(body)?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw)?;
-    parse_response(&raw).map_err(|error| io::Error::new(error.kind(),
-        format!("daemon reply lost or invalid; request may have executed and was not replayed: {error}")))
+    let reply = parse_response(&raw).map_err(|error| io::Error::new(error.kind(),
+        format!("daemon reply lost or invalid; request may have executed and was not replayed: {error}")))?;
+    match refusal(&raw) {
+        Some(refused) => Err(io::Error::other(refused)),
+        None => Ok(reply),
+    }
+}
+
+fn refusal(raw: &[u8]) -> Option<Refused> {
+    let end = raw.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..end]).ok()?;
+    crate::governor::header(head, crate::refusal::HEADER).and_then(Refused::parse)
 }
 
 /// Split a complete HTTP/1.1 response into status and (de-chunked) body.

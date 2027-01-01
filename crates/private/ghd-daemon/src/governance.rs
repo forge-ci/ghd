@@ -4,6 +4,7 @@ use ghd_core::{
     governor::Refusal,
     governor_ledger::{Ledger, Reservation},
     json_codec::{ObjectWriter, ToJsonValue},
+    refusal::Refused,
 };
 use kernal_api::{
     async_engine::{self, Semaphore, SemaphorePermit},
@@ -214,8 +215,11 @@ impl Control {
             }
         }
         .await;
-        if result.is_err() {
+        if let Err(error) = &result {
             self.event(&caller(), Event::Refused);
+            if let Some(refused) = Refused::of(error) {
+                crate::ledger::refused(refused);
+            }
         }
         result
     }

@@ -190,3 +190,47 @@ def test_controlled_snapshot_refuses_an_old_daemon_that_ignores_policy(
             endpoint.write_bytes(original)
             server.shutdown()
             thread.join(timeout=5)
+
+
+def test_writers_lists_a_live_write_and_never_clears_it(
+    resource_cli: ResourceCli,
+) -> None:
+    invoke, trace = resource_cli
+    assert json.loads(invoke("writers", native=True).stdout) == {"writers": []}
+    hold = trace.with_name("operation-hold")
+    hold.write_text("held", encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        write = pool.submit(
+            invoke, "issue", "edit", "42", "-R", "o/r", "--title", "changed"
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while not trace.with_name("operation-started").exists():
+                assert time.monotonic() < deadline, "the write did not start"
+                time.sleep(0.01)
+            cleared = json.loads(invoke("writers", "clear", native=True).stdout)
+            status = json.loads(invoke("daemon", "status", native=True).stdout)
+        finally:
+            hold.write_text("released", encoding="utf-8")
+        assert write.result().returncode == 0
+    assert cleared["cleared"] == 0 and cleared["repaired"] is False
+    assert [writer["state"] for writer in cleared["writers"]] == ["running"]
+    assert cleared["writers"][0]["pids"]
+    assert [writer["state"] for writer in status["writers"]] == ["running"]
+    assert status["status"] == "healthy" and status["other_daemons"] == []
+    assert json.loads(invoke("writers", native=True).stdout) == {"writers": []}
+
+
+def test_writers_clear_repairs_a_partly_deleted_journal(
+    resource_cli: ResourceCli,
+) -> None:
+    invoke, trace = resource_cli
+    write = ("issue", "edit", "42", "-R", "o/r", "--title", "changed")
+    assert invoke(*write).returncode == 0
+    (trace.parent / "state" / "coherence-v1" / "lock").unlink()
+    broken = invoke(*write)
+    assert broken.returncode != 0 and "ghd writers clear" in broken.stderr
+    repaired = invoke("writers", "clear", native=True)
+    assert repaired.returncode == 0, repaired.stderr
+    assert json.loads(repaired.stdout)["repaired"] is True
+    assert invoke(*write).returncode == 0

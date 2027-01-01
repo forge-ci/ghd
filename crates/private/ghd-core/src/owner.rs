@@ -31,6 +31,10 @@ fn digest(key: &str) -> String {
 }
 
 impl Process {
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
     pub(crate) fn capture(pid: u32) -> Self {
         let key = match platform::process::instance_key(pid) {
             Ok(Some(key)) => digest(&key),

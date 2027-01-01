@@ -18,6 +18,10 @@ fn main() -> ExitCode {
             if let Some(code) = ghd::compat::exit_code(&e) {
                 std::process::exit(code);
             }
+            if let Some(refused) = ghd::cli::refused(&e) {
+                eprintln!("ghd: {refused}\nghd-refusal: {}", refused.json());
+                std::process::exit(ghd::refusal::EXIT_CODE);
+            }
             eprintln!("ghd: {e}");
             ExitCode::FAILURE
         }

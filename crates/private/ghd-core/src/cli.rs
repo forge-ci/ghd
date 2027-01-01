@@ -7,6 +7,9 @@ use crate::{client, version_banner};
 use prost::Message;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
+use std::time::Duration;
+
+const MAX_WAIT_SECONDS: u64 = 3600;
 
 pub const USAGE: &str = "\
 ghd: a cached, batched, budget-aware gateway for gh reads
@@ -23,14 +26,17 @@ usage:
   ghd replay FILE --ttl MS                             offline exact-key model
   ghd tools publish|status|uninstall ...               verified tool maintenance
   ghd daemon [start|stop|restart|status]                foreground or lifecycle
+  ghd writers [clear]                                  writes that hold back the cache
   ghd cache stats|keys|flush                           inspect or invalidate
   ghd [--no-cache] [--ttl MS] gh <read args...>         per-request cache control
+  ghd --wait SECONDS <command...>                       wait out a refusal (exit 75)
   ghd --version | --help";
 
 /// Run every subcommand except `daemon`, which needs `ghd-daemon`.
 pub fn run(args: &[String]) -> io::Result<ExitCode> {
     let mut policy = crate::request_policy::Policy::default();
     let mut start = 0;
+    let mut waits = false;
     while let Some(arg) = args.get(start) {
         match arg.as_str() {
             "--no-cache" if !policy.bypass => policy.bypass = true,
@@ -43,11 +49,26 @@ pub fn run(args: &[String]) -> io::Result<ExitCode> {
                         .map_err(|_| invalid("--ttl needs nonnegative milliseconds"))?,
                 );
             }
+            "--wait" if !waits => {
+                start += 1;
+                let seconds = args
+                    .get(start)
+                    .and_then(|value| value.parse().ok())
+                    .filter(|seconds| (1..=MAX_WAIT_SECONDS).contains(seconds))
+                    .ok_or_else(|| invalid("--wait needs 1 to 3600 seconds"))?;
+                client::wait_out_refusals(Duration::from_secs(seconds));
+                waits = true;
+            }
             _ => break,
         }
         start += 1;
     }
     crate::request_policy::scope(policy, || run_inner(&args[start..]))
+}
+
+/// A daemon's refusal, as opposed to a local error that merely would block.
+pub fn refused(error: &io::Error) -> Option<crate::refusal::Refused> {
+    error.get_ref()?.downcast_ref().copied()
 }
 
 fn run_inner(args: &[String]) -> io::Result<ExitCode> {
@@ -63,6 +84,8 @@ fn run_inner(args: &[String]) -> io::Result<ExitCode> {
         ["ledger" | "dashboard"] => done(crate::operations::run(&args)),
         ["replay", rest @ ..] => done(crate::diagnostics::run(rest)),
         ["daemon", rest @ ..] if !rest.is_empty() => done(crate::operations::run(rest)),
+        ["writers"] => done(crate::operations::writers(false)),
+        ["writers", "clear"] => done(crate::operations::writers(true)),
         ["cache", rest @ ..] => {
             let mut words = vec!["cache"];
             words.extend(rest);

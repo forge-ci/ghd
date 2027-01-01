@@ -138,10 +138,14 @@ pub(crate) async fn admit(state: &State) -> io::Result<kernal_api::async_engine:
     )
     .await
     .map_err(|_| {
-        io::Error::new(
+        let error = io::Error::new(
             io::ErrorKind::WouldBlock,
             "cache read capacity is busy; retry",
-        )
+        );
+        if let Some(refused) = ghd_core::refusal::Refused::of(&error) {
+            crate::ledger::refused(refused);
+        }
+        error
     })
 }
 
