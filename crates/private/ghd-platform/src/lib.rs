@@ -34,17 +34,17 @@ cfg_select! {
         #[path = "platforms/windows/mod.rs"]
         mod platform_windows;
         pub(crate) use platform_windows as platform_imp;
-    },
+    }
     target_os = "linux" => {
         #[path = "platforms/linux/mod.rs"]
         mod platform_linux;
         pub(crate) use platform_linux as platform_imp;
-    },
+    }
     target_os = "macos" => {
         #[path = "platforms/macos/mod.rs"]
         mod platform_macos;
         pub(crate) use platform_macos as platform_imp;
-    },
+    }
 }
 
 #[cfg(test)]

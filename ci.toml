@@ -156,8 +156,8 @@ pr       = { mode = "delta", families = ["compile"], max-per-pr = "128MB", budge
 # digest (resolve-setup.ts:1050-1080) -- NOT cache-key-suffix (dropped for
 # this family by setup-soldr#375) and NOT the cross-compile target (crate
 # SOURCES are target-independent). Cardinality is one per distinct
-# toolchain signature actually used: stable (fast + every platform-build
-# leg share ONE entry) + nightly (the dylint job's own toolchain) = 2
+# toolchain signature actually used: plain (fast + every platform-build
+# leg share ONE entry) + Dylint mode (the dylint job's own signature) = 2
 # observed today (30.5MB + 6.0MB live). per="none" (not "platform": it does
 # not scale with declared platform count), max sized for both at once.
 registry   = { via = "setup-soldr:cargo-registry",  max = "96MB", lockfile = true, per = "none" }
@@ -272,7 +272,7 @@ setup-uv          = { require = { save-cache = "plan" } }
 # mock-publish token -- SEC-002 additionally always requires that grant
 # be paired with `environment: pypi` on the `publish` job specifically,
 # allowlisted here or not.
-permissions       = { "actions: write" = ["cache-maint", "precheck", "fast", "cache-janitor", "prepare", "release-handoff"], "contents: write" = ["github-release"], "id-token: write" = ["publish"], "pull-requests: read" = ["reuse-decision"] }
+permissions       = { "actions: write" = ["cache-maint", "precheck", "fast", "cache-janitor", "prepare", "release-handoff"], "contents: write" = ["github-release"], "id-token: write" = ["publish", "pool-lint"], "pull-requests: read" = ["reuse-decision"] }
 tools             = ["soldr", "uv", "python3", "yq", "git", "gh"]
 secrets           = []
 platform-selector = "crates/private/ghd-platform/src/lib.rs"   # the ONE file allowed to select on host

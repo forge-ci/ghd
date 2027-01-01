@@ -60,8 +60,8 @@ src/
 `cfg_select!` (`std::cfg_select!`) picks exactly one arm's *items* at
 parse time — no arm's code exists in the others' compilation at all,
 and there's no way to accidentally fall through to a shared default.
-Verified against this workspace's pinned stable toolchain
-(`rust-toolchain.toml` channel `1.95.0`) with a throwaway crate before
+Verified against stable Rust 1.95.0, the
+workspace MSRV, with a throwaway crate before
 adopting it here; it compiled cleanly, so this crate uses it rather
 than three separate `#[cfg(target_os = "...")] mod platforms_x;`
 declarations gated by hand.

@@ -71,8 +71,9 @@ memory and the daemon spawn environment; they never enter paths or logs.
 `operation.rs` parses GraphQL operation selection. `compat.rs` owns real-gh
 lookup, argument/stream forwarding and conservative command classification.
 `coherence.rs` fences cached reads through a cross-process protobuf journal.
-A pre-dispatch intent remains unresolved on uncertain/failed execution; its
-presence prevents a restart from restoring stale cache authority. A connected
+A pre-dispatch intent lasts until its processes exit or its lease ends; its
+presence prevents a restart from restoring stale cache authority, and
+resolving it starts a new generation. A connected
 client request is never replayed automatically after its reply is lost.
 
 Resource reads use `resource.rs` for target binding, field/filter/limit

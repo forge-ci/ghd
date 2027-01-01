@@ -85,7 +85,7 @@ longer retries a connected request when its reply is lost.
 Initial targeted core, daemon and CLI tests passed, including the controlled
 write/read overlap and uncertain-write restart schedule. The passthrough
 fixture verifies literal arguments, stdin, stderr and exit 7 without real gh
-or GitHub. The fixture's failed write leaves a journal fence, as required.
+or GitHub. The fixture's failed write starts a new cache generation.
 The lost-reply and stdin/envelope regressions pass. `./ci.py all` completed
 with ALL GATES PASSED, including installed-wheel Python tests and backend smoke.
 The final CLI suite passes all seven tests, including explicit auth/config

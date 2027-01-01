@@ -19,10 +19,29 @@ type Object = BTreeMap<String, Value>;
 
 #[derive(Default)]
 struct Entry {
+    requested: Option<Instant>,
     attempted: Option<Instant>,
     etag: Option<String>,
     last: Option<Arc<Object>>,
     error: Option<SnapshotError>,
+}
+
+struct Read {
+    doc: Arc<Object>,
+    at: Instant,
+}
+
+impl Entry {
+    fn read(&self, at: Instant) -> Result<Read, SnapshotError> {
+        match (self.error, &self.last) {
+            (Some(error), _) => Err(error),
+            (None, Some(doc)) => Ok(Read {
+                doc: Arc::clone(doc),
+                at,
+            }),
+            (None, None) => Err(SnapshotError::Unavailable),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -97,7 +116,12 @@ impl Fallback {
         deprecated,
         reason = "the outer watch deadline bounds cache and request waits"
     )]
-    async fn get(&self, path: String, initial_target: bool) -> Result<Arc<Object>, SnapshotError> {
+    async fn read(
+        &self,
+        path: String,
+        initial_target: bool,
+        since: Option<Instant>,
+    ) -> Result<Read, SnapshotError> {
         use SnapshotError::Unavailable;
         let slot = {
             let mut cache = self.cache.lock().await;
@@ -117,10 +141,11 @@ impl Fallback {
             Arc::clone(slot)
         };
         let mut entry = slot.lock().await;
-        if entry.attempted.is_some_and(|at| at.elapsed() < FRESH_FOR) {
-            return entry
-                .error
-                .map_or_else(|| entry.last.clone().ok_or(Unavailable), Err);
+        let recent = entry.attempted.filter(|at| at.elapsed() < FRESH_FOR);
+        if let Some(at) = recent
+            && since.is_none_or(|since| entry.requested.is_some_and(|sent| sent >= since))
+        {
+            return entry.read(at);
         }
         let _permit = self.reads.acquire().await;
         // The first target read always checks the caller's access.
@@ -128,11 +153,13 @@ impl Fallback {
             return Err(Unavailable);
         }
         entry.attempted = None;
+        entry.requested = Some(Instant::now());
         let response = self
             .upstream
             .conditional_get(&path, entry.etag.as_deref())
             .await;
-        entry.attempted = Some(Instant::now());
+        let at = Instant::now();
+        entry.attempted = Some(at);
         entry.error = Some(Unavailable);
         let (status, etag, body) = response.map_err(|_| Unavailable)?;
         entry.error = match status {
@@ -155,9 +182,12 @@ impl Fallback {
             404 => Some(SnapshotError::Missing),
             _ => Some(Unavailable),
         };
-        entry
-            .error
-            .map_or_else(|| entry.last.clone().ok_or(Unavailable), Err)
+        entry.read(at)
+    }
+
+    async fn get(&self, path: String, initial_target: bool) -> Result<Arc<Object>, SnapshotError> {
+        let read = self.read(path, initial_target, None).await?;
+        Ok(read.doc)
     }
 
     pub async fn snapshot(&self, key: &Key, initial: bool) -> Result<Object, SnapshotError> {
@@ -290,15 +320,24 @@ impl Fallback {
         else {
             return Ok(unresolved);
         };
+        // GitHub registers a job only once its `needs` finished, so the check
+        // list is complete only when it was read after every run had finished.
+        // Check suites cannot tell: an installed app that never reports leaves
+        // its suite queued forever.
+        let runs = format!("{api}/actions/runs?head_sha={sha}");
+        let (runs, runs_read) = self.inventory_since(runs, "workflow_runs", None).await?;
+        let running = runs
+            .iter()
+            .any(|run| string(run.get("status")) != Some("completed"));
+        let since = Some(runs_read);
+        let checks = format!("{api}/commits/{sha}/check-runs");
+        let statuses = format!("{api}/commits/{sha}/status");
         let (checks, statuses) = async_engine::join(
-            Box::pin(self.inventory(format!("{api}/commits/{sha}/check-runs"), "check_runs")),
-            Box::pin(self.inventory(format!("{api}/commits/{sha}/status"), "statuses")),
+            Box::pin(self.inventory_since(checks, "check_runs", since)),
+            Box::pin(self.inventory_since(statuses, "statuses", since)),
         )
         .await;
-        let (checks, statuses) = (checks?, statuses?);
-        if pr.is_some() && checks.is_empty() && statuses.is_empty() {
-            return Ok(unresolved);
-        }
+        let ((checks, _), (statuses, _)) = (checks?, statuses?);
         let mut failed = Vec::new();
         let check_pending = checks
             .iter()
@@ -316,20 +355,18 @@ impl Fallback {
                 .iter()
                 .filter_map(|status| failed_status(status, pr.is_some())),
         );
-        let pending = check_pending || status_pending;
+        let unregistered = checks.is_empty() && statuses.is_empty();
+        let pending = running || unregistered || check_pending || status_pending;
         let outcome = if !failed.is_empty() {
             "failure"
+        } else if pending {
+            unresolved
         } else if let Some(pr) = pr {
-            if self
-                .required_passed(api, pr, &checks, &statuses, pending)
-                .await
-            {
+            if self.required_passed(api, pr, &checks, &statuses).await {
                 "matched"
             } else {
                 unresolved
             }
-        } else if pending {
-            unresolved
         } else {
             "matched"
         };
@@ -353,7 +390,6 @@ impl Fallback {
         pr: &Object,
         checks: &[Object],
         statuses: &[Object],
-        pending: bool,
     ) -> bool {
         if matches!(pr.get("draft"), Some(Value::Bool(true))) {
             return false;
@@ -361,8 +397,7 @@ impl Fallback {
         if matches!(
             string(pr.get("mergeable_state")),
             Some("clean" | "unstable")
-        ) && !pending
-        {
+        ) {
             return true;
         }
         let Some(base) = object(pr.get("base")).and_then(|base| string(base.get("ref"))) else {
@@ -388,10 +423,9 @@ impl Fallback {
             .flat_map(|parameters| array(parameters.get("required_status_checks")));
         let requirements: Vec<_> = classic_checks.iter().chain(rule_checks).collect();
         if requirements.is_empty() && contexts.is_empty() {
-            return !pending
-                && !rules
-                    .iter()
-                    .any(|rule| string(rule.get("type")) == Some("workflows"));
+            return !rules
+                .iter()
+                .any(|rule| string(rule.get("type")) == Some("workflows"));
         }
         requirements.iter().all(|requirement| {
             let Some(requirement) = object(Some(requirement)) else {
@@ -414,17 +448,34 @@ impl Fallback {
     }
 
     async fn inventory(&self, path: String, member: &str) -> Result<Vec<Object>, SnapshotError> {
+        let (items, _) = self.inventory_since(path, member, None).await?;
+        Ok(items)
+    }
+
+    /// Every item, and when the last page was read. Pages requested before
+    /// `since` are read again even when they are still fresh.
+    async fn inventory_since(
+        &self,
+        path: String,
+        member: &str,
+        since: Option<Instant>,
+    ) -> Result<(Vec<Object>, Instant), SnapshotError> {
+        let separator = if path.contains('?') { '&' } else { '?' };
         let mut inventory = Vec::new();
         for page in 1.. {
-            let doc = self
-                .get(format!("{path}?per_page=100&page={page}"), false)
+            let Read { doc, at } = self
+                .read(
+                    format!("{path}{separator}per_page=100&page={page}"),
+                    false,
+                    since,
+                )
                 .await?;
             let Some(Value::Array(items)) = doc.get(member) else {
                 return Err(SnapshotError::Unavailable);
             };
             inventory.extend(items.iter().filter_map(|v| object(Some(v)).cloned()));
             if items.len() < 100 || number(doc.get("total_count")) == Some(inventory.len() as u64) {
-                return Ok(inventory);
+                return Ok((inventory, at));
             }
         }
         Err(SnapshotError::Unavailable)

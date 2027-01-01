@@ -1,6 +1,6 @@
 //! Safe REST read grammar; ambiguous or diagnostic shapes remain native gh.
 
-use crate::identity;
+use crate::{identity, operation};
 use std::io;
 
 #[derive(Clone, Debug)]
@@ -19,6 +19,7 @@ struct Parsed {
     method: Option<String>,
     host: Option<String>,
     fields: bool,
+    body_input: bool,
     uncacheable: bool,
     force_refresh: bool,
     retained: Vec<String>,
@@ -160,6 +161,7 @@ fn option(parsed: &mut Parsed, name: &str, value: &str) -> io::Result<()> {
         }
         "--input" => {
             parsed.fields = true;
+            parsed.body_input = true;
             parsed.uncacheable = true;
         }
         "--cache" => parsed.uncacheable = true,
@@ -190,12 +192,70 @@ impl Parsed {
     }
 }
 
+const MAX_DOCUMENT: u64 = 1024 * 1024;
+
+/// The value gh sends for a field, when ghd can see it without consuming it.
+/// Stdin and other streams belong to gh, so a document there stays unknown.
+fn field_value(typed: bool, value: &str) -> Option<String> {
+    let Some(path) = value.strip_prefix('@').filter(|_| typed) else {
+        return Some(value.into());
+    };
+    let metadata = std::fs::metadata(path).ok()?;
+    if path == "-" || !metadata.is_file() || metadata.len() > MAX_DOCUMENT {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+impl Parsed {
+    /// GraphQL reads are POSTs too, so the document decides, not the method.
+    /// Anything ghd cannot see or parse counts as a write.
+    fn graphql_read(&self) -> bool {
+        if self.body_input || self.method() != "POST" {
+            return false;
+        }
+        let (mut document, mut operation) = (None, None);
+        for [flag, field] in self.retained.as_chunks::<2>().0 {
+            let typed = flag == "--field";
+            if !typed && flag != "--raw-field" {
+                continue;
+            }
+            let Some((name, value)) = field.split_once('=') else {
+                return false;
+            };
+            let target = match name {
+                "query" => &mut document,
+                "operationName" => &mut operation,
+                _ => continue,
+            };
+            let Some(value) = field_value(typed, value) else {
+                return false;
+            };
+            if target.replace(value).is_some() {
+                return false;
+            }
+        }
+        document.is_some_and(|document| {
+            matches!(
+                operation::classify(&document, operation.as_deref()),
+                Ok(operation::Operation::Read)
+            )
+        })
+    }
+}
+
 /// Used by compatibility dispatch too: a bypassed GET is still a read.
 pub fn is_read_only(args: &[&str]) -> bool {
     parse(&args.iter().map(|word| (*word).into()).collect::<Vec<_>>())
         .ok()
         .flatten()
-        .is_some_and(|parsed| !parsed.graphql() && matches!(parsed.method(), "GET" | "HEAD"))
+        .is_some_and(|parsed| {
+            if parsed.graphql() {
+                parsed.graphql_read()
+            } else {
+                matches!(parsed.method(), "GET" | "HEAD")
+            }
+        })
 }
 
 pub fn prepare(args: &[String], default_host: &str) -> io::Result<Option<RestPlan>> {
@@ -286,6 +346,67 @@ mod tests {
         assert!(is_read_only(&["api", "user", "--paginate"]));
         assert!(!is_read_only(&["api", "graphql", "-XGET"]));
     }
+    #[test]
+    fn graphql_documents_not_the_post_method_decide_what_is_a_write() {
+        let read = "query=query($n:Int!){ repository(owner:\"o\",name:\"r\"){ id } }";
+        for args in [
+            vec!["api", "graphql", "-f", read],
+            vec!["api", "graphql", "-F", "n=3", "-f", read, "--jq", ".data"],
+            vec!["api", "/graphql", "--paginate", "--raw-field", read],
+            vec!["api", "graphql", "-XPOST", "-HAccept: a/b", "-f", read],
+            vec![
+                "api",
+                "graphql",
+                "-fquery=query A { x } mutation B { y }",
+                "-foperationName=A",
+            ],
+        ] {
+            assert!(is_read_only(&args), "{args:?}");
+            assert!(plan(&args).is_none(), "never cached here: {args:?}");
+        }
+        for args in [
+            vec!["api", "graphql", "-f", "query=mutation { x }"],
+            vec![
+                "api",
+                "graphql",
+                "-f",
+                "query=fragment F on U { id } mutation { x { ...F } }",
+            ],
+            vec![
+                "api",
+                "graphql",
+                "-fquery=query A { x } mutation B { y }",
+                "-foperationName=B",
+            ],
+            vec!["api", "graphql", "-fquery=query A { x } mutation B { y }"],
+            vec!["api", "graphql", "-f", "query=query {"],
+            vec!["api", "graphql", "-f", read, "-f", "query=mutation { x }"],
+            vec!["api", "graphql", "-F", "query=@-"],
+            vec!["api", "graphql", "-F", "query=@/no/such/document"],
+            vec!["api", "graphql", "--input", "-"],
+            vec!["api", "graphql", "--input", "-", "-f", read],
+            vec!["api", "graphql", "-XPATCH", "-f", read],
+            vec!["api", "graphql", "-f", "other=x"],
+            vec!["api", "graphql"],
+        ] {
+            assert!(!is_read_only(&args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_graphql_document_file_is_read_to_classify_it() {
+        let path = std::env::temp_dir().join(format!("ghd-document-{}", std::process::id()));
+        let field = format!("query=@{}", path.display());
+        std::fs::write(&path, "query { viewer { login } }").expect("read document");
+        let read = is_read_only(&["api", "graphql", "-F", &field]);
+        // gh sends a raw field literally, so `@path` is not a document.
+        let raw = is_read_only(&["api", "graphql", "-f", &field]);
+        std::fs::write(&path, "mutation { x }").expect("write document");
+        let write = is_read_only(&["api", "graphql", "-F", &field]);
+        std::fs::remove_file(&path).expect("clean document");
+        assert!(read && !raw && !write);
+    }
+
     #[test]
     fn request_freshness_bounds_never_receive_a_window_hit() {
         for value in [
