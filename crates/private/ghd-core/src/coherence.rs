@@ -1,18 +1,29 @@
 //! A shared write journal fences every daemon's cached responses.
 //!
-//! A write intent is recorded before dispatch and completed only after the
-//! writer has stopped. Dropping an intent deliberately leaves it unresolved:
-//! a crash or an uncertain upstream result must not restore cache authority.
+//! A write intent is recorded before dispatch and resolved only after the
+//! writer has stopped. Dropping an intent deliberately leaves it unresolved.
+//! The next reader resolves it once its processes are gone or its lease ends.
+//!
+//! Resolving never restores the old cache: it starts a new epoch, so nothing
+//! read before or during the write is served again, whatever the write did.
 
 use crate::platform;
 use prost::Message;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VERSION: u32 = 1;
 const MAX_RECORD: u64 = 16 * 1024;
 const MAX_WRITERS: usize = 128;
+/// Process keys are comparable only within one build's native encoding.
+const BUILD: &str = env!("CARGO_PKG_VERSION");
+/// How long an intent stays when nothing proves that its writer has stopped:
+/// it came from an older ghd, or the host will not identify the process.
+const UNPROVEN_SECONDS: u64 = 15 * 60;
+/// A launcher that died before recording its child may still have started it.
+const UNRECORDED_CHILD_SECONDS: u64 = 60;
 
 #[derive(Clone)]
 pub struct Journal {
@@ -27,6 +38,136 @@ struct Record {
     epoch: u64,
     #[prost(uint64, repeated, tag = "3")]
     active: Vec<u64>,
+    /// Who holds each active ID. An older ghd drops this field on rewrite.
+    #[prost(message, repeated, tag = "4")]
+    writers: Vec<Writer>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Writer {
+    #[prost(uint64, tag = "1")]
+    id: u64,
+    #[prost(uint64, tag = "2")]
+    since: u64,
+    /// Epoch second at which a leased intent ends; zero follows the processes.
+    #[prost(uint64, tag = "3")]
+    deadline: u64,
+    /// The launcher first, then the command it started.
+    #[prost(message, repeated, tag = "4")]
+    processes: Vec<Process>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Process {
+    #[prost(uint32, tag = "1")]
+    pid: u32,
+    #[prost(string, tag = "2")]
+    key: String,
+    #[prost(string, tag = "3")]
+    build: String,
+}
+
+/// Whether the host could tell, and if so whether the process is gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Liveness {
+    Running,
+    Exited,
+    Unknown,
+}
+
+fn digest(key: &str) -> String {
+    let mut digest = kernal_api::hash::blake3_bytes(key.as_bytes()).to_hex();
+    digest.truncate(16);
+    digest
+}
+
+impl Process {
+    fn capture(pid: u32) -> Self {
+        let key = match platform::process::instance_key(pid) {
+            Ok(Some(key)) => digest(&key),
+            // Unidentified: the PID alone cannot prove a later exit.
+            Ok(None) | Err(_) => String::new(),
+        };
+        Self {
+            pid,
+            key,
+            build: BUILD.into(),
+        }
+    }
+
+    fn liveness(&self) -> Liveness {
+        match platform::process::instance_key(self.pid) {
+            Ok(None) => Liveness::Exited,
+            Ok(Some(key)) if self.build == BUILD && !self.key.is_empty() => {
+                if digest(&key) == self.key {
+                    Liveness::Running
+                } else {
+                    Liveness::Exited
+                }
+            }
+            Ok(Some(_)) | Err(_) => Liveness::Unknown,
+        }
+    }
+}
+
+impl Writer {
+    fn resolved(&self, now: u64) -> bool {
+        let after = |seconds| now >= self.since.saturating_add(seconds);
+        if self.deadline != 0 {
+            return now >= self.deadline;
+        }
+        let states: Vec<_> = self.processes.iter().map(Process::liveness).collect();
+        if states.contains(&Liveness::Running) {
+            return false;
+        }
+        if states.contains(&Liveness::Unknown) {
+            return after(UNPROVEN_SECONDS);
+        }
+        states.len() > 1 || after(UNRECORDED_CHILD_SECONDS)
+    }
+}
+
+impl Record {
+    fn advance(&mut self) -> io::Result<()> {
+        self.epoch = self
+            .epoch
+            .checked_add(1)
+            .ok_or_else(|| invalid("write journal exhausted"))?;
+        Ok(())
+    }
+
+    /// Resolve intents whose writers are gone. Returns whether anything changed.
+    fn recover(&mut self, now: u64) -> io::Result<bool> {
+        let before = self.clone();
+        self.writers
+            .retain(|writer| self.active.contains(&writer.id));
+        for id in &self.active {
+            if !self.writers.iter().any(|writer| writer.id == *id) {
+                self.writers.push(Writer {
+                    id: *id,
+                    since: now,
+                    deadline: now.saturating_add(UNPROVEN_SECONDS),
+                    processes: Vec::new(),
+                });
+            }
+        }
+        self.writers.retain(|writer| !writer.resolved(now));
+        let Self {
+            active, writers, ..
+        } = self;
+        active.retain(|id| writers.iter().any(|writer| writer.id == *id));
+        if self.active.len() != before.active.len() {
+            self.advance()?;
+        }
+        Ok(*self != before)
+    }
+}
+
+fn now() -> io::Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .map_err(io::Error::other)
 }
 
 pub struct WriteIntent {
@@ -87,6 +228,7 @@ impl Journal {
                 version: VERSION,
                 epoch: 0,
                 active: Vec::new(),
+                writers: Vec::new(),
             }
         } else {
             self.record()?
@@ -97,6 +239,10 @@ impl Journal {
     /// No writes have ever happened when both journal and lock are absent.
     /// Once a lock exists, a missing/corrupt record fails closed.
     pub fn epoch(&self) -> io::Result<u64> {
+        self.epoch_at(now()?)
+    }
+
+    fn epoch_at(&self, now: u64) -> io::Result<u64> {
         let lock = match File::open(self.directory.join("lock")) {
             Ok(lock) => lock,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -108,7 +254,15 @@ impl Journal {
             Err(error) => return Err(error),
         };
         lock.lock_shared()?;
-        let record = self.record()?;
+        let mut record = self.record()?;
+        if !record.active.is_empty() && record.clone().recover(now)? {
+            drop(lock);
+            let (_lock, current) = self.lock_writer()?;
+            record = current;
+            if record.recover(now)? {
+                self.save(&record)?;
+            }
+        }
         if !record.active.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -116,6 +270,16 @@ impl Journal {
             ));
         }
         Ok(record.epoch)
+    }
+
+    /// How many active writers have named the command they started.
+    pub fn named_commands(&self) -> io::Result<usize> {
+        let (_lock, record) = self.lock_writer()?;
+        Ok(record
+            .writers
+            .iter()
+            .filter(|writer| writer.processes.len() > 1)
+            .count())
     }
 
     pub fn confirm(&self, epoch: u64) -> io::Result<()> {
@@ -128,20 +292,37 @@ impl Journal {
         Ok(())
     }
 
+    /// Record a write that lasts as long as this process and the command it
+    /// names with [`WriteIntent::started`].
     pub fn begin(&self) -> io::Result<WriteIntent> {
+        self.begin_at(now()?, 0)
+    }
+
+    /// Record a write whose request cannot outlive `lease`, for a long-lived
+    /// process whose own exit says nothing about one request.
+    pub fn begin_leased(&self, lease: Duration) -> io::Result<WriteIntent> {
+        let now = now()?;
+        self.begin_at(now, now.saturating_add(lease.as_secs().max(1)))
+    }
+
+    fn begin_at(&self, now: u64, deadline: u64) -> io::Result<WriteIntent> {
         let (_lock, mut record) = self.lock_writer()?;
+        record.recover(now)?;
         if record.active.len() >= MAX_WRITERS {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "too many outstanding GitHub writes",
             ));
         }
-        record.epoch = record
-            .epoch
-            .checked_add(1)
-            .ok_or_else(|| invalid("write journal exhausted"))?;
+        record.advance()?;
         let id = record.epoch;
         record.active.push(id);
+        record.writers.push(Writer {
+            id,
+            since: now,
+            deadline,
+            processes: vec![Process::capture(std::process::id())],
+        });
         self.save(&record)?;
         Ok(WriteIntent {
             journal: self.clone(),
@@ -151,20 +332,40 @@ impl Journal {
 }
 
 impl WriteIntent {
-    /// Call only after the subprocess exited or an upstream response proved
-    /// completion. On uncertainty leave the intent present and fail explicitly.
+    /// The command doing the write is running as `pid`, and may outlive us.
+    pub fn started(&self, pid: u32) -> io::Result<()> {
+        self.update(|writer| writer.processes.push(Process::capture(pid)))
+    }
+
+    /// The outcome is unknown: GitHub may still be applying this write. Keep
+    /// the intent for `settle` longer, then let the next reader resolve it.
+    pub fn uncertain(self, settle: Duration) -> io::Result<()> {
+        let deadline = now()?.saturating_add(settle.as_secs().max(1));
+        self.update(|writer| writer.deadline = deadline)
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Writer)) -> io::Result<()> {
+        let (_lock, mut record) = self.journal.lock_writer()?;
+        let Some(writer) = record
+            .writers
+            .iter_mut()
+            .find(|writer| writer.id == self.id)
+        else {
+            // An older ghd rewrote the journal; the unproven lease covers it.
+            return Ok(());
+        };
+        change(writer);
+        self.journal.save(&record)
+    }
+
+    /// Call only after the writer stopped or an upstream response proved
+    /// completion. The epoch advances even when a reader already resolved
+    /// this intent, because reads since then may predate the write.
     pub fn finish(self) -> io::Result<()> {
         let (_lock, mut record) = self.journal.lock_writer()?;
-        let index = record
-            .active
-            .iter()
-            .position(|id| *id == self.id)
-            .ok_or_else(|| invalid("GitHub write intent is missing"))?;
-        record.active.remove(index);
-        record.epoch = record
-            .epoch
-            .checked_add(1)
-            .ok_or_else(|| invalid("write journal exhausted"))?;
+        record.active.retain(|id| *id != self.id);
+        record.writers.retain(|writer| writer.id != self.id);
+        record.advance()?;
         self.journal.save(&record)
     }
 }
@@ -218,6 +419,136 @@ mod tests {
             "pre-write data cannot become authoritative"
         );
         journal.confirm(current).expect("unchanged");
+    }
+
+    #[test]
+    fn a_lease_ends_an_unresolved_write_without_restoring_old_data() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        let start = now().expect("clock");
+        drop(journal.begin_at(start, start + 90).expect("leased"));
+        assert!(journal.epoch_at(start + 89).is_err());
+        let after = journal.epoch_at(start + 90).expect("lease ended");
+        assert!(after > 1, "reads from before and during the write are old");
+        assert!(journal.confirm(0).is_err());
+        assert!(journal.confirm(1).is_err());
+    }
+
+    #[test]
+    fn a_late_finish_still_invalidates_reads_made_after_its_lease() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        let start = now().expect("clock");
+        let intent = journal.begin_at(start, start + 90).expect("leased");
+        let between = journal.epoch_at(start + 90).expect("lease ended");
+        intent.finish().expect("late completion");
+        assert!(journal.confirm(between).is_err());
+    }
+
+    #[test]
+    fn an_intent_without_an_owner_ends_after_the_unproven_lease() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        drop(journal.begin().expect("intent"));
+        let mut record = journal.record().expect("record");
+        record.writers.clear(); // As ghd 0.3.1 and earlier wrote it.
+        journal.save(&record).expect("old journal");
+        let start = now().expect("clock");
+        assert!(journal.epoch_at(start).is_err());
+        assert!(journal.epoch_at(start + UNPROVEN_SECONDS / 2).is_err());
+        assert!(journal.epoch_at(start + UNPROVEN_SECONDS).is_ok());
+    }
+
+    /// The record of ghd 0.3.1, which shares the journal until it is replaced.
+    #[derive(Clone, PartialEq, Message)]
+    struct OldRecord {
+        #[prost(uint32, tag = "1")]
+        version: u32,
+        #[prost(uint64, tag = "2")]
+        epoch: u64,
+        #[prost(uint64, repeated, tag = "3")]
+        active: Vec<u64>,
+    }
+
+    fn rewrite_as_old_ghd(journal: &Journal, change: impl FnOnce(&mut OldRecord)) {
+        let path = journal.directory.join("journal");
+        let bytes = platform::fs::read_private_file(&path, MAX_RECORD as usize).expect("bytes");
+        let mut old = OldRecord::decode(bytes.as_slice()).expect("old ghd reads new records");
+        assert_eq!(old.version, 1);
+        change(&mut old);
+        platform::fs::write_private(&path, &old.encode_to_vec()).expect("old rewrite");
+    }
+
+    #[test]
+    fn old_and_new_ghd_share_one_journal() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        let ours = journal.begin().expect("new writer");
+        // An old ghd starts its own write, which drops our owner details.
+        let mut theirs = 0;
+        rewrite_as_old_ghd(journal, |old| {
+            assert_eq!(old.active, [1], "old ghd sees and honours our fence");
+            old.epoch += 1;
+            theirs = old.epoch;
+            old.active.push(theirs);
+        });
+        assert!(journal.epoch().is_err());
+        ours.started(std::process::id()).expect("still ours");
+        ours.finish().expect("finishes without its owner details");
+        assert!(journal.epoch().is_err(), "the old writer still runs");
+        // The old ghd finishes: it removes its ID and advances the epoch.
+        rewrite_as_old_ghd(journal, |old| {
+            assert_eq!(old.active, [theirs]);
+            old.active.clear();
+            old.epoch += 1;
+        });
+        assert_eq!(journal.epoch().expect("idle"), 4);
+    }
+
+    #[test]
+    fn a_reused_pid_does_not_keep_an_intent_alive() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        let intent = journal.begin().expect("intent");
+        intent.started(std::process::id()).expect("command");
+        assert!(journal.epoch().is_err(), "both processes run");
+        let mut record = journal.record().expect("record");
+        for process in &mut record.writers[0].processes {
+            process.key = digest("another process that had this PID");
+        }
+        journal.save(&record).expect("stale owner");
+        assert!(journal.epoch().is_ok());
+    }
+
+    #[test]
+    fn a_launcher_lost_before_naming_its_child_waits_for_a_possible_child() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        drop(journal.begin().expect("intent"));
+        let mut record = journal.record().expect("record");
+        record.writers[0].processes[0].key = digest("gone");
+        let since = record.writers[0].since;
+        journal.save(&record).expect("dead launcher");
+        assert!(journal.epoch_at(since + 1).is_err());
+        assert!(journal.epoch_at(since + UNRECORDED_CHILD_SECONDS).is_ok());
+    }
+
+    #[test]
+    fn a_full_journal_still_fits_its_record_limit() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        for _ in 0..MAX_WRITERS {
+            let intent = journal.begin().expect("intent");
+            intent.started(std::process::id()).expect("command");
+        }
+        assert_eq!(
+            journal.begin().err().map(|error| error.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(
+            journal.epoch().err().map(|error| error.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
     }
 
     #[test]

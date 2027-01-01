@@ -178,8 +178,18 @@ endpoint files are never reused.
 `ghd-core::compat` launches real gh without a shell, inheriting the original
 streams and arguments. Local auth/config commands and known reads are separate
 from mutations and unknown commands. A write intent precedes subprocess
-execution. A successful exit finishes it; failed/uncertain execution retains
-it, while a definite spawn failure can safely finish without remote dispatch.
+execution. The child's exit finishes it, whatever the exit code, and so does
+a definite spawn failure. `api graphql` is classified by its document, because
+GitHub takes reads as POST requests too.
+
+Finishing always advances the generation, so a partly applied write cannot
+leave pre-write data current. An unfinished intent records its launcher and
+child as PID plus native creation key. A reader resolves it when both are
+gone; an intent nobody can vouch for ends after a bounded lease instead. A
+daemon write uses a lease only, since the daemon outlives its requests.
+Ending an intent while its writer still runs is safe: the writer's own finish
+advances the generation again.
+
 Exit codes propagate through a typed command-status error and the native CLI.
 
 `ghd-core::coherence::Journal` stores a versioned protobuf generation and
@@ -368,7 +378,7 @@ can finish its reservation. Actual dispatch is never replayed automatically.
 Essential admission precedes a GraphQL mutation's write intent, so a refused
 mutation does not leave a false uncertain-write fence. Accepted writes still
 record intent before actual upstream dispatch, invalidate retained generations,
-and retain intent when completion is uncertain. Explicit no-cache REST reads
+and retain intent for a bounded settling time when completion is uncertain. Explicit no-cache REST reads
 and fresh quota introspection can use the protected slot; only introspection
 bypasses quota/cooldown refusal. Fresh cache hits need no governed dispatch.
 There is no hidden stale fallback and no automatic upstream retry loop.

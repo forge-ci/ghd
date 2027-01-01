@@ -63,7 +63,7 @@ and confirms that generation before returning. Mutations invalidate both
 cache maps. Old in-flight responses cannot publish a pre-write answer as
 current. The controlled loopback schedules in `coherence_tests.rs` cover
 fragment-leading mutations, both cache tiers, an overlapping old read and an
-uncertain upstream write whose fence survives journal reopening.
+uncertain upstream write whose fence survives journal reopening and then ends.
 
 `gh_reads.rs` owns canonical resource and exact-output caches with per-key
 singleflight and shared epoch validation. `gh_executor.rs` runs bounded,

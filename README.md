@@ -273,7 +273,10 @@ Explicit `--include`, pagination/slurp, verbose/silent modes, file/stdin inputs,
 custom authorization and caller-supplied validators keep real gh execution.
 These modes retain their original headers, pages, bytes and status; they are
 not advertised as conditional-cache support. POST and other unsafe methods
-still enter the shared write fence.
+still enter the shared write fence. `api graphql` is the exception: GitHub
+takes every query as a POST, so the document decides. Queries are reads;
+mutations, and documents ghd cannot see or parse (`--input`, `query=@-`), are
+writes.
 
 REST telemetry adds `rest_http_operations`, `rest_http_responses`, `rest_304`,
 cache/error counters and `rest_provider_budgets`. Operations count logical gh
@@ -306,13 +309,17 @@ advances the generation and invalidates PR, raw GraphQL, resource-read and REST 
 including results still in flight. This also works when a daemon was stopped
 while a subprocess performed the write.
 
-A failed, interrupted or uncertain write leaves an intent visible across
-restarts. Cached reads then fail explicitly rather than silently returning
-pre-write data. This conservative policy includes nonzero subprocess exits;
-`pr checks` pending exit 8 is a known read and does not create an intent.
-Do not remove the journal to bypass an unresolved write: confirm the writer's
-completion before recovery. The cache-management recovery command is being
-implemented with the lifecycle controls under issue #14.
+While a write is active, cached reads fail explicitly rather than returning
+pre-write data. The intent resolves when the writer stops, whatever its exit
+code, and always starts a new generation: a failed write may have partly
+succeeded, so nothing cached before or during it is served again.
+
+An intent names its processes, so one left by a killed ghd resolves once its
+`gh` has exited too. Daemon writes hold a 90-second lease, longer than one
+upstream request can last; a lost reply ends the fence 15 seconds later.
+Intents written by ghd 0.3.1 and earlier name nobody and end after 15 minutes.
+Never remove the journal to get past a fence: a missing journal blocks reads
+until it is restored.
 
 Native GraphQL requests parse the complete document, honor `operationName`
 and refuse malformed, ambiguous or subscription operations before upstream
@@ -523,8 +530,8 @@ supervisors use the same foreground command and authenticated stop command;
 configure their user environment explicitly. No system service is installed.
 A stale endpoint can be replaced by `daemon start` after ownership is free.
 Preserve private state when investigating interrupted publication/uncertain
-writes; flush/restart deliberately cannot erase that evidence or claim an
-unknown upstream mutation succeeded.
+writes; flush/restart deliberately cannot claim that an unknown upstream
+mutation succeeded.
 
 ## Private diagnostics and offline replay
 
