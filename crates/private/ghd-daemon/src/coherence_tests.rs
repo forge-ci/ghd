@@ -101,6 +101,7 @@ impl Harness {
             )));
         }
         state.fresh_for = Duration::MAX;
+        state.write_settle = Duration::from_secs(3);
         reconfigure_upstream_for_test(&mut state, &identity, |upstream| {
             if disabled {
                 upstream.disable_network_for_test();
@@ -210,7 +211,7 @@ fn mutation_clears_both_cache_tiers_and_rejects_an_old_inflight_result() {
     reason = "test drives bounded futures on a dedicated test runtime"
 )]
 #[test]
-fn uncertain_mutation_leaves_a_restart_visible_fence() {
+fn uncertain_mutation_leaves_a_restart_visible_fence_that_ends() {
     let runtime = RuntimeBuilder::multi_thread()
         .enable_all()
         .build()
@@ -232,6 +233,12 @@ fn uncertain_mutation_leaves_a_restart_visible_fence() {
         let (status, read) = request(harness.port, &harness.key, "{ version }").await;
         assert_eq!(status, 409);
         assert!(read.json.is_empty());
+        // The fence ends by itself, without bringing the old epoch back.
+        async_engine::sleep(Duration::from_secs(4)).await;
+        let journal = Journal::at(harness.directory.clone());
+        assert!(journal.epoch().expect("the write has settled") > 1);
+        let (status, _) = request(harness.port, &harness.key, "{ version }").await;
+        assert_eq!(status, 502, "the read reaches the disabled upstream again");
     });
 }
 

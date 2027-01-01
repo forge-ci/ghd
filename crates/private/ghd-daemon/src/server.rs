@@ -46,6 +46,10 @@ fn fresh_for() -> io::Result<Duration> {
     }
 }
 const BATCH_WINDOW: Duration = Duration::from_millis(50);
+/// Longer than the 60 s limit on one upstream request.
+const WRITE_LEASE: Duration = Duration::from_secs(90);
+/// GitHub ends a request after 10 s, so an unanswered write is over by then.
+const WRITE_SETTLE: Duration = Duration::from_secs(15);
 
 pub(crate) struct Entry {
     pub(crate) etag: Option<String>,
@@ -79,6 +83,7 @@ pub(crate) struct State {
     pub(crate) fresh_for: Duration,
     pub(crate) journal: ghd_core::coherence::Journal,
     cache_epoch: Mutex<u64>,
+    pub(crate) write_settle: Duration,
     pub(crate) github_token: String,
     pub(crate) rest_counters: crate::rest_reads::Counters,
     pub(crate) gh_permits: kernal_api::async_engine::Semaphore,
@@ -115,6 +120,7 @@ pub(crate) fn new_state(
         fresh_for: fresh_for()?,
         journal,
         cache_epoch: Mutex::new(0),
+        write_settle: WRITE_SETTLE,
         github_token: identity.token().to_string(),
         rest_counters: crate::rest_reads::Counters::default(),
         gh_permits: kernal_api::async_engine::Semaphore::new(4),
@@ -578,7 +584,7 @@ async fn graphql_write(state: &State, upstream_body: &[u8]) -> Response {
         Ok(dispatch) => dispatch,
         Err(error) => return graphql_failed(429, error.to_string()),
     };
-    let intent = match state.journal.begin() {
+    let intent = match state.journal.begin_leased(WRITE_LEASE) {
         Ok(intent) => intent,
         Err(error) => {
             if let Err(cleanup) = crate::governance::cancel(dispatch).await {
@@ -594,15 +600,21 @@ async fn graphql_write(state: &State, upstream_body: &[u8]) -> Response {
         .await
     {
         Ok((status, json)) => {
-            if status < 500
-                && let Err(error) = intent.finish()
-            {
-                return graphql_failed(500, error.to_string());
+            // A 5xx does not prove that GitHub stopped working on the write.
+            let resolved = if status < 500 {
+                intent.finish()
+            } else {
+                intent.uncertain(state.write_settle)
+            };
+            match resolved {
+                Ok(()) => graphql_http_answer(state, status, json, "fetched"),
+                Err(error) => graphql_failed(500, error.to_string()),
             }
-            graphql_http_answer(state, status, json, "fetched")
         }
-        // Keep the intent when upstream completion is uncertain.
-        Err(error) => graphql_failed(502, error),
+        Err(error) => match intent.uncertain(state.write_settle) {
+            Ok(()) => graphql_failed(502, error),
+            Err(journal) => graphql_failed(502, format!("{error}; write journal: {journal}")),
+        },
     }
 }
 

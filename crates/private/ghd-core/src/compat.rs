@@ -145,12 +145,19 @@ pub fn run(args: &[&str]) -> io::Result<()> {
             return Err(error);
         }
     };
+    if let Some(intent) = &intent {
+        // Names the child so its exit resolves the intent if we are killed.
+        // Without it, readers wait a bounded time for a possible child.
+        let _ = intent.started(child.id());
+    }
     // A failed wait leaves the write fenced: the child may still be alive.
     let status = child.wait()?;
+    // A failed write may have partly succeeded, so resolving it invalidates
+    // the cache exactly as success does.
+    if let Some(intent) = intent {
+        intent.finish()?;
+    }
     if status.success() {
-        if let Some(intent) = intent {
-            intent.finish()?;
-        }
         Ok(())
     } else {
         Err(exit_error(platform::process::exit_status_code(status)))
@@ -171,5 +178,13 @@ mod tests {
         assert_eq!(classify(&["pr", "merge", "12"]), Kind::Write);
         assert_eq!(classify(&["my-alias"]), Kind::Write);
         assert_eq!(classify(&["api", "graphql", "--input", "-"]), Kind::Write);
+        assert_eq!(
+            classify(&["api", "graphql", "-f", "query={ viewer { login } }"]),
+            Kind::Read
+        );
+        assert_eq!(
+            classify(&["api", "graphql", "-f", "query=mutation { x }"]),
+            Kind::Write
+        );
     }
 }

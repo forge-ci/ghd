@@ -238,6 +238,7 @@ mod passthrough_tests {
             return;
         }
         use std::io::Read;
+        println!("FIXTURE_STARTED");
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input).expect("stdin");
         println!("FIXTURE_STDIN={input}");
@@ -285,6 +286,84 @@ mod passthrough_tests {
     }
 
     #[test]
+    fn a_graphql_read_leaves_the_epoch_alone_and_a_mutation_advances_it() {
+        let root = std::env::temp_dir().join(format!("ghd-graphql-epoch-{}", std::process::id()));
+        assert!(!root.exists(), "test owns a fresh directory");
+        let _cleanup = FixtureState(root.clone());
+        let bin = env::get(EnvKey::CargoBinExeGhd).expect("binary");
+        let fixture = std::env::current_exe().expect("fixture executable");
+        let journal = ghd::coherence::Journal::at(root.join("coherence-v1"));
+        for (query, epoch) in [
+            ("query=query { viewer { login } }", 0),
+            ("query=mutation { x }", 2),
+            ("query={ viewer { login } }", 2),
+            ("query=query {", 4),
+        ] {
+            // `--jq` keeps this off the daemon. The fixture rejects these
+            // arguments, which is an ordinary nonzero gh exit.
+            Command::new(&bin)
+                .args(["api", "graphql", "-f", query, "--jq", ".data"])
+                .env_key(EnvKey::GhdGhPath, &fixture)
+                .env_key(EnvKey::GhdStateDir, &root)
+                .output()
+                .expect("run ghd");
+            assert_eq!(journal.epoch().expect("no writer left"), epoch, "{query}");
+        }
+    }
+
+    #[test]
+    fn killing_the_wrapper_fences_reads_only_until_its_gh_exits() {
+        use std::io::{BufRead, BufReader};
+        use std::time::{Duration, Instant};
+        let root = std::env::temp_dir().join(format!("ghd-killed-writer-{}", std::process::id()));
+        assert!(!root.exists(), "test owns a fresh directory");
+        let _cleanup = FixtureState(root.clone());
+        let bin = env::get(EnvKey::CargoBinExeGhd).expect("binary");
+        let fixture = std::env::current_exe().expect("fixture executable");
+        let mut wrapper = Command::new(bin)
+            .args([
+                "gh",
+                "--exact",
+                "passthrough_tests::passthrough_fixture",
+                "--nocapture",
+            ])
+            .env_key(EnvKey::GhdGhPath, fixture)
+            .env_key(EnvKey::GhdFixture, "1")
+            .env_key(EnvKey::GhdStateDir, &root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn ghd");
+        let stdin = wrapper.stdin.take().expect("stdin pipe");
+        let stdout = wrapper.stdout.take().expect("stdout pipe");
+        let started = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.contains("FIXTURE_STARTED"));
+        assert!(started, "gh runs");
+        let journal = ghd::coherence::Journal::at(root.join("coherence-v1"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // begin() is epoch 1; wait until the wrapper has also named its child.
+        while journal.named_commands().expect("journal") == 0 {
+            assert!(Instant::now() < deadline, "wrapper names its child");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        wrapper.kill().expect("SIGKILL the wrapper");
+        wrapper.wait().expect("reap the wrapper");
+        assert!(journal.epoch().is_err(), "gh is still writing");
+        drop(stdin); // The orphaned gh reads EOF and exits 7.
+        let epoch = loop {
+            match journal.epoch() {
+                Ok(epoch) => break epoch,
+                Err(error) => assert!(Instant::now() < deadline, "{error}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(epoch, 2, "the killed write still invalidates old data");
+    }
+
+    #[test]
     fn passthrough_preserves_stdin_literal_args_stderr_and_exit_code() {
         use std::io::Write;
         let root =
@@ -322,12 +401,11 @@ mod passthrough_tests {
             .expect("write stdin");
         let output = child.wait_with_output().expect("output");
         assert_eq!(output.status.code(), Some(7));
-        assert!(
-            ghd::coherence::Journal::at(root.join("coherence-v1"))
-                .epoch()
-                .is_err(),
-            "a nonzero writer may have partially succeeded and must remain fenced"
-        );
+        // A nonzero writer may have partially succeeded. Once it has exited,
+        // reads work again but nothing cached before or during it is current.
+        let journal = ghd::coherence::Journal::at(root.join("coherence-v1"));
+        assert_eq!(journal.epoch().expect("the writer has exited"), 2);
+        assert!(journal.confirm(0).is_err() && journal.confirm(1).is_err());
         let stdout = String::from_utf8(output.stdout).expect("UTF8");
         assert!(stdout.contains("FIXTURE_STDIN=piped-body"));
         assert!(stdout.contains("--jq") && stdout.contains(".title"));
