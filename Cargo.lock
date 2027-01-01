@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "ghd"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ghd-core",
  "ghd-daemon",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "ghd-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "ghd",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "ghd-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "ghd-platform",
@@ -385,14 +385,14 @@ dependencies = [
 
 [[package]]
 name = "ghd-cross-pure"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "ghd-daemon"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ghd-core",
  "ghd-platform",
@@ -402,14 +402,14 @@ dependencies = [
 
 [[package]]
 name = "ghd-platform"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "kernal-api",
 ]
 
 [[package]]
 name = "ghd-py"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ghd",
  "pyo3",
