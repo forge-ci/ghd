@@ -69,7 +69,7 @@ fn refused(error: impl ToString, age_ms: Option<u64>) -> SnapshotResponse {
 
 pub(crate) async fn handle(state: &State, body: &[u8]) -> Response {
     let response = match SnapshotRequest::decode(body) {
-        Ok(request) => match run(state, request).await {
+        Ok(request) => match reading(state, |epoch| run(state, request, epoch)).await {
             Ok(response) => response,
             Err(error) => refused(error, None),
         },
