@@ -430,7 +430,7 @@ jobs:
   pool-lint:
     name: Lease the lint runner
     needs: [precheck, verify]
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && (github.event_name == 'push' || (needs.verify.outputs.skip_dylint != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(needs.precheck.outputs.plan || '{}').run_dylint)) }}  # ci-lint: allow GEN-043 keeps fork pull requests off the self-hosted pool
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && needs.verify.outputs.skip_dylint != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(needs.precheck.outputs.plan || '{}').run_dylint }}  # ci-lint: allow GEN-043 keeps fork pull requests off the self-hosted pool
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
@@ -456,7 +456,7 @@ jobs:
     name: dylint [${{ fromJSON(needs.precheck.outputs.plan || '{}').dylint_digest }}]
     needs: [pool-lint, verify, precheck, cache-maint]
     # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && (github.event_name == 'push' || fromJSON(needs.precheck.outputs.plan || '{}').run_dylint) }}
+    if: ${{ !cancelled() && needs.verify.outputs.skip_dylint != 'true' }}
     runs-on: ${{ fromJSON(needs.pool-lint.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
