@@ -70,7 +70,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
       - name: Verify local gate and decide per-job skips
@@ -140,7 +140,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -199,7 +199,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -272,7 +272,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -429,8 +429,8 @@ jobs:
   # on a lease-only selector (SEC-002), so the lint job has its own.
   pool-lint:
     name: Lease the lint runner
-    needs: precheck
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(needs.precheck.outputs.plan || '{}').run_dylint }}  # ci-lint: allow GEN-043 keeps fork pull requests off the self-hosted pool
+    needs: [precheck, verify]
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && needs.verify.outputs.skip_dylint != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(needs.precheck.outputs.plan || '{}').run_dylint }}  # ci-lint: allow GEN-043 keeps fork pull requests off the self-hosted pool
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
@@ -522,7 +522,9 @@ jobs:
     name: platform-build (${{ matrix.lane.id }}) (on ubuntu-24.04, soldr) [${{ fromJSON(needs.precheck.outputs.lane_digests_json || '{}')[format('platform:{0}', matrix.lane.id)] }}]
     needs: [pool, precheck, cache-maint]
     # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_platform_build }}
+    # GEN-047/GEN-050: nightly and release only. A title tag that asks for a
+    # platform lane on a pull request skips it here, and CI OK then fails.
+    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_platform_build }}  # ci-lint: allow GEN-043 GEN-050 accepts only a literal event guard
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
@@ -547,7 +549,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -628,7 +630,7 @@ jobs:
     # avoids GitHub Actions implicit `success()` poisoning from skipped
     # transitive ancestors (`cache-maint`) while requiring platform-build
     # (which already depends on pool + precheck) to have succeeded.
-    if: ${{ !cancelled() && needs.platform-build.result == 'success' }}
+    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.platform-build.result == 'success' }}  # ci-lint: allow GEN-043 GEN-050 accepts only a literal event guard
     runs-on: ${{ !fromJSON(needs.precheck.outputs.plan || '{}').is_release && matrix.lane.runs_on == 'ubuntu-24.04' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || matrix.lane.runs_on }}
     timeout-minutes: 15
     permissions:
@@ -651,7 +653,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -776,7 +778,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -892,7 +894,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -1020,7 +1022,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -1121,7 +1123,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -1189,7 +1191,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -1257,7 +1259,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -1318,7 +1320,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
@@ -1367,7 +1369,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6
+          ref: 9cef2535f7d5a0aff07d9604ea07e2ab6e242c3a
           path: .ci-lint
           persist-credentials: false
 
