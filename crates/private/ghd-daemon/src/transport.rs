@@ -6,6 +6,7 @@
 
 use kernal_api::http::{Client, Limits, Method, Request, Response};
 use std::io;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -89,7 +90,19 @@ impl Transport {
         self.recovered.load(Ordering::Relaxed)
     }
 
-    pub(crate) async fn send(
+    /// Boxed so callers' nested futures do not grow with this one's type.
+    pub(crate) fn send<'a>(
+        &'a self,
+        effect: Effect,
+        method: Method,
+        url: &'a str,
+        headers: &'a [(&'a str, &'a str)],
+        body: &'a [u8],
+    ) -> Pin<Box<dyn Future<Output = io::Result<Response>> + Send + 'a>> {
+        Box::pin(self.deliver(effect, method, url, headers, body))
+    }
+
+    async fn deliver(
         &self,
         effect: Effect,
         method: Method,
