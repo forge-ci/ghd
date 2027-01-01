@@ -121,7 +121,7 @@ jobs:
   cache-maint:
     name: cache-maint
     needs: [pool, precheck]
-    if: ${{ fromJSON(needs.precheck.outputs.plan).cache_save }}
+    if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').cache_save }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
@@ -179,7 +179,7 @@ jobs:
   # would pay back the saving many times over downstream.
   reuse-decision:
     name: reuse-decision
-    if: ${{ fromJSON(needs.precheck.outputs.plan).run_reuse_decision }}
+    if: ${{ fromJSON(needs.precheck.outputs.plan || '{}').run_reuse_decision }}
     needs: [pool, precheck]
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -245,7 +245,7 @@ jobs:
     # normal SKIP on PR runs and reuse-decision's skip on non-main-push runs.
     # Uses `!= 'true'` as its own conjunct per GEN-021.
     # Tests/fast always run in CI (GATE-019): never skipped on client attestation.
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_fast && needs.reuse-decision.outputs.reuse != 'true' }}  # ci-lint: allow GEN-043 combines precheck typed plan with GEN-021 reuse-decision output
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_fast && needs.reuse-decision.outputs.reuse != 'true' }}  # ci-lint: allow GEN-043 combines precheck typed plan with GEN-021 reuse-decision output
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -429,7 +429,7 @@ jobs:
     name: dylint [${{ fromJSON(needs.precheck.outputs.plan || '{}').dylint_digest }}]
     needs: [pool, verify, precheck, cache-maint]
     # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_dylint }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_dylint }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
@@ -501,7 +501,7 @@ jobs:
     name: platform-build (${{ matrix.lane.id }}) (on ubuntu-24.04, soldr) [${{ fromJSON(needs.precheck.outputs.lane_digests_json || '{}')[format('platform:{0}', matrix.lane.id)] }}]
     needs: [pool, precheck, cache-maint]
     # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_platform_build }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_platform_build }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
@@ -708,7 +708,7 @@ jobs:
     name: release-guard
     needs: [precheck, cache-maint]
     # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).is_release }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').is_release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -979,7 +979,7 @@ jobs:
   release-verify:
     name: release-verify
     needs: [precheck, release-guard, release-linux-x64, platform-build, platform-run, release-musl-smoke]
-    if: ${{ !cancelled() && !failure() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_release_verify }}  # ci-lint: allow GEN-043 bridges conditional release lanes while failing closed on !failure()
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && needs.release-guard.result == 'success' && needs.release-linux-x64.result == 'success' && needs.platform-build.result == 'success' && needs.platform-run.result == 'success' && needs.release-musl-smoke.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_release_verify }}  # ci-lint: allow GEN-043 every release producer must have succeeded before a publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1152,7 +1152,7 @@ jobs:
   perf:
     name: perf
     needs: [pool, precheck, cache-maint]
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_perf }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_perf }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -1220,7 +1220,7 @@ jobs:
   init:
     name: init
     needs: [pool, precheck, cache-maint]
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_init }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_init }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 25
     permissions:
