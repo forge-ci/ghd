@@ -425,12 +425,39 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 ci/cache_delta.py cleanup --previous-key "${{ steps.restore-delta.outputs.matched-key }}" --new-key "${{ steps.delta-prep.outputs.key }}"
 
+  # One lease is one runner for one job, and `id-token: write` is allowed only
+  # on a lease-only selector (SEC-002), so the lint job has its own.
+  pool-lint:
+    name: Lease the lint runner
+    needs: precheck
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(needs.precheck.outputs.plan || '{}').run_dylint }}  # ci-lint: allow GEN-043 keeps fork pull requests off the self-hosted pool
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back
+        id: select
+        uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: dylint
+          # The ledger declines pull-request leases (pull_request_not_allowed);
+          # a declined lease keeps the job on the Dell pool, as in kernal-api.
+          # Fork pull requests never reach this job, so they stay hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS || 'ubuntu-24.04' }}
+
   dylint:
     name: dylint [${{ fromJSON(needs.precheck.outputs.plan || '{}').dylint_digest }}]
-    needs: [pool, verify, precheck, cache-maint]
+    needs: [pool-lint, verify, precheck, cache-maint]
     # Canonical Stage-2 typed-plan gate (tolerates cache-maint skip on PRs).
     if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_dylint }}
-    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.pool-lint.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -479,17 +506,9 @@ jobs:
       # runs rustfmt, Clippy + Dylint across every `[workspace.metadata.soldr].targets`
       # triple, and built-in Python lint (`python` step: pyrighter, ruff check
       # with I, ruff format --check).
-      - name: Install aarch64 Linux cross gcc (ring's C build)
-        run: python3 ci/install_cross_gcc.py
-
       - name: Soldr lint (fmt + clippy + cross-target dylint + GATE-020 Python checks)
-        # Linux TLS is rustls (ghd-daemon's manifest), whose `ring` build
-        # script compiles C even under a check-only pass; the aarch64 Linux
-        # pass needs a real cross gcc (installed above). macOS/Windows use
-        # native TLS and compile no C.
-        env:
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_musl: aarch64-linux-gnu-gcc
+        # `ring` (Linux rustls) compiles C even under a check-only pass; soldr
+        # supplies the glibc and musl cross compilers, so none is installed.
         run: soldr lint rust --check --cross-dylint
 
   # Job id MUST be exactly "platform-build" (ci_lint gate's required-job-id
