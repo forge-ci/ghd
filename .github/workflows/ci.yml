@@ -466,6 +466,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}
 
       - name: Resolve Dylint cross targets
         id: dylint-targets
@@ -1001,8 +1003,8 @@ jobs:
   # pair, then `ci-lint release verify` (PKG-006, issue #6 §3/ci.yml#4).
   release-verify:
     name: release-verify
-    needs: [precheck, release-guard, release-linux-x64, platform-build, platform-run, release-musl-smoke]
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && needs.release-guard.result == 'success' && needs.release-linux-x64.result == 'success' && needs.platform-build.result == 'success' && needs.platform-run.result == 'success' && needs.release-musl-smoke.result == 'success' && fromJSON(needs.precheck.outputs.plan || '{}').run_release_verify }}  # ci-lint: allow GEN-043 every release producer must have succeeded before a publish
+    needs: [precheck, release-guard, release-linux-x64, platform-build, platform-run, release-musl-smoke, dylint]
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && needs.release-guard.result == 'success' && needs.release-linux-x64.result == 'success' && needs.platform-build.result == 'success' && needs.platform-run.result == 'success' && needs.release-musl-smoke.result == 'success' && (github.event_name == 'pull_request' || needs.dylint.result == 'success') && fromJSON(needs.precheck.outputs.plan || '{}').run_release_verify }}  # ci-lint: allow GEN-043 every release producer must have succeeded before a publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
