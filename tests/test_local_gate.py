@@ -133,3 +133,21 @@ def test_replay_declares_every_dependency_of_each_selection() -> None:
             and job["source-job"].startswith("ci.yml:")
         }
         assert declared == expected, selection["lane"]
+
+
+def test_captured_outputs_are_declared_by_their_source_job() -> None:
+    """The gate refuses to start a lane that requests an undeclared output."""
+    for declared in _gate()["replay"]["jobs"]:
+        workflow, job = declared["source-job"].split(":")
+        text = (REPO_ROOT / ".github" / "workflows" / workflow).read_text(
+            encoding="utf-8"
+        )
+        block = re.search(
+            rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n|  #.*\n)*)", text, re.MULTILINE
+        )
+        assert block, declared["source-job"]
+        outputs = re.search(r"^    outputs:\n((?:      .*\n)+)", block[1], re.MULTILINE)
+        names = (
+            re.findall(r"^      ([\w-]+):", outputs[1], re.MULTILINE) if outputs else []
+        )
+        assert set(declared.get("capture-outputs", [])) <= set(names), declared
