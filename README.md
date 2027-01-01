@@ -228,12 +228,16 @@ cooldown measured from that lease deadline; commands are never auto-replayed.
 - Mutations always go upstream and clear the query cache, so no read
   returns data from before a write.
 - A body with `errors` is printed and the command exits 1, as with gh.
+- A read that gets no answer within 12 seconds is sent once more on a new
+  connection. A mutation is never repeated. `ghd stats` counts both as
+  `upstream_timeouts` and `upstream_timeouts_recovered`.
 
 **`ghd pr-wait`**
 
 The default returns the first decisive PR outcome: merged, checks passed,
 queued, check failure, dequeued, or closed. A queued result has
-`terminal: false`. Run the command again to wait for queue resolution.
+`terminal: false`, and stderr names the command that follows the PR to its
+merge: `ghd wait pr OWNER/REPO#NUMBER --until merged`.
 Failed checks include their names and URLs.
 `ghd wait pr` selects an explicit condition such as `--until merged`.
 `ghd wait run` waits for completion.
@@ -252,7 +256,7 @@ Each invocation prints one JSON object and exits with one of these codes.
 Every wait starts with an authorized GitHub snapshot. Pending waits share
 identical requests and poll with ETags after 15, 30, 60, and then 120 seconds.
 An authorized 304 does not consume GitHub's primary rate limit. `--timeout`
-defaults to 1800 seconds and applies across all wait phases. Use
+defaults to 1800 seconds, its maximum, and applies across all wait phases. Use
 `--timeout 0` for one snapshot capped at eight seconds.
 
 Opt-in Signal waits have a three-second readiness limit and a five-second

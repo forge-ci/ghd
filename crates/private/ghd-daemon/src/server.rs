@@ -590,7 +590,7 @@ async fn graphql_write(state: &State, upstream_body: &[u8]) -> Response {
     state.retained.lock().await.clear();
     match state
         .upstream
-        .graphql_dispatched(upstream_body, dispatch)
+        .graphql_dispatched(crate::transport::Effect::Write, upstream_body, dispatch)
         .await
     {
         Ok((status, json)) => {
@@ -697,6 +697,8 @@ struct DaemonStats {
     graphql_points_spent: u64,
     api_graphql_upstream: u64,
     api_graphql_served_fresh: u64,
+    upstream_timeouts: u64,
+    upstream_timeouts_recovered: u64,
     graphql_remaining: i64,
     core_remaining: i64,
     governor: crate::governance::GovernorStats,
@@ -720,6 +722,11 @@ impl ToJsonValue for DaemonStats {
             .field_u64("graphql_points_spent", self.graphql_points_spent)
             .field_u64("api_graphql_upstream", self.api_graphql_upstream)
             .field_u64("api_graphql_served_fresh", self.api_graphql_served_fresh)
+            .field_u64("upstream_timeouts", self.upstream_timeouts)
+            .field_u64(
+                "upstream_timeouts_recovered",
+                self.upstream_timeouts_recovered,
+            )
             .field_i64("graphql_remaining", self.graphql_remaining)
             .field_i64("core_remaining", self.core_remaining)
             .field_struct("governor", &self.governor);
@@ -763,6 +770,8 @@ async fn stats(state: &State) -> Response {
         graphql_points_spent: load(&c.graphql_cost),
         api_graphql_upstream: load(&c.graphql_passthrough),
         api_graphql_served_fresh: load(&state.graphql_fresh),
+        upstream_timeouts: state.upstream.http.timeouts(),
+        upstream_timeouts_recovered: state.upstream.http.recovered(),
         graphql_remaining: c.graphql_remaining.load(Ordering::Relaxed),
         core_remaining: c.core_remaining.load(Ordering::Relaxed),
         governor,

@@ -22,6 +22,7 @@ mod retention;
 mod run_collection;
 pub mod server;
 mod snapshots;
+mod transport;
 pub mod upstream;
 mod watch;
 mod watch_fallback;

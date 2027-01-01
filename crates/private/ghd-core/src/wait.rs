@@ -21,25 +21,67 @@ pub fn valid(request: &WaitRequest) -> bool {
         )
 }
 
+const WAIT_USAGE: &str = "\
+ghd wait pr OWNER/REPO#NUMBER --until merged|checks_done|closed [--timeout 0..1800]
+ghd wait run OWNER/REPO#RUN_ID --until completed [--timeout 0..1800]
+";
+
+const PR_USAGE: &str = "\
+ghd pr-wait OWNER/REPO#NUMBER [--timeout 0..1800]
+
+Returns at the first decisive outcome. A PR in the merge queue is one: exit 3.
+To follow it to the merge: ghd wait pr OWNER/REPO#NUMBER --until merged
+";
+
 pub(crate) fn run(args: &[&str]) -> io::Result<ExitCode> {
-    let request = parse(args).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected ghd wait pr OWNER/REPO#NUMBER --until merged|checks_done|closed \
-             or ghd wait run OWNER/REPO#RUN_ID --until completed (optional --timeout 0..1800)",
+    if wants_help(args) {
+        return help(WAIT_USAGE);
+    }
+    submit(parse(args).ok_or_else(|| invalid(args, WAIT_USAGE))?)
+}
+
+fn wants_help(args: &[&str]) -> bool {
+    args.iter().any(|arg| matches!(*arg, "--help" | "-h"))
+}
+
+fn help(usage: &str) -> io::Result<ExitCode> {
+    io::stdout().lock().write_all(usage.as_bytes())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Name the limit when only the timeout is wrong, else show the usage.
+fn invalid(args: &[&str], usage: &str) -> io::Error {
+    let seconds = args
+        .iter()
+        .skip_while(|arg| **arg != "--timeout")
+        .nth(1)
+        .and_then(|value| value.parse::<u64>().ok());
+    let message = match seconds {
+        Some(seconds) if seconds > MAX_TIMEOUT => format!(
+            "--timeout {seconds} is over the limit of {MAX_TIMEOUT} seconds; \
+             run the command again to keep waiting (exit 4 means the deadline expired)"
+        ),
+        _ => format!("expected {}", usage.trim_end()),
+    };
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// What to run next when `pr-wait` stops at a PR still in the merge queue.
+fn queued_hint(request: &WaitRequest) -> Option<String> {
+    (request.kind == "pr" && request.until.is_empty()).then(|| {
+        format!(
+            "ghd: still in the merge queue; to wait for the merge: \
+             ghd wait pr {}/{}#{} --until merged\n",
+            request.owner, request.repo, request.id
         )
-    })?;
-    submit(request)
+    })
 }
 
 pub(crate) fn run_pr(args: &[&str]) -> io::Result<ExitCode> {
-    let request = parse_pr(args).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected ghd pr-wait OWNER/REPO#NUMBER [--timeout 0..1800]",
-        )
-    })?;
-    submit(request)
+    if wants_help(args) {
+        return help(PR_USAGE);
+    }
+    submit(parse_pr(args).ok_or_else(|| invalid(args, PR_USAGE))?)
 }
 
 fn parse_pr(args: &[&str]) -> Option<WaitRequest> {
@@ -66,6 +108,11 @@ fn submit(mut request: WaitRequest) -> io::Result<ExitCode> {
     }
     json.push(b'\n');
     io::stdout().lock().write_all(&json)?;
+    if status == 202
+        && let Some(hint) = queued_hint(&request)
+    {
+        io::stderr().lock().write_all(hint.as_bytes())?;
+    }
     Ok(ExitCode::from(code))
 }
 
@@ -139,6 +186,29 @@ mod tests {
         );
         assert!(parse_pr(&["o/r#3", "--until", "merged"]).is_none());
         assert!(parse(&["pr", "o/r#3", "--until", ""]).is_none());
+    }
+
+    #[test]
+    fn a_timeout_over_the_limit_names_the_limit() {
+        let args = ["o/r#3", "--timeout", "3000"];
+        assert!(parse_pr(&args).is_none());
+        let message = invalid(&args, PR_USAGE).to_string();
+        assert!(
+            message.contains("3000") && message.contains("1800"),
+            "{message}"
+        );
+        // Anything else still shows how to call it.
+        let message = invalid(&["o/r"], PR_USAGE).to_string();
+        assert!(message.starts_with("expected ghd pr-wait"), "{message}");
+    }
+
+    #[test]
+    fn a_queued_pr_names_the_command_that_follows_the_merge() {
+        let decisive = parse_pr(&["o/r#3"]).expect("valid");
+        let hint = queued_hint(&decisive).expect("hint");
+        assert!(hint.contains("ghd wait pr o/r#3 --until merged"), "{hint}");
+        let explicit = parse(&["pr", "o/r#3", "--until", "checks_done"]).expect("valid");
+        assert!(queued_hint(&explicit).is_none());
     }
 
     #[test]
