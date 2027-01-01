@@ -591,10 +591,9 @@ mod tests {
 
     #[test]
     fn docs_env_json_contains_every_rust_env_key() {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let env_json_path = manifest_dir.join("../../../docs/env.json");
-        let bytes = std::fs::read(&env_json_path).expect("read docs/env.json");
-        let Value::Object(root) = json::parse(&bytes).expect("parse docs/env.json") else {
+        // Embedded: CI runs this prebuilt on hosts that have no checkout.
+        let bytes = include_bytes!("../../../../docs/env.json");
+        let Value::Object(root) = json::parse(bytes).expect("parse docs/env.json") else {
             panic!("docs/env.json root must be an object");
         };
         let Some(Value::Array(entries)) = root.get("keys") else {

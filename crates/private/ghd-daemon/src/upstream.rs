@@ -3,8 +3,9 @@
 //! A 304 to a conditional REST GET costs no rate-limit budget, so every
 //! cached GraphQL answer is guarded by its entity's REST ETag.
 
+use crate::transport::{Effect, Transport};
 use kernal_api::async_engine::{self, BroadcastSender, Mutex};
-use kernal_api::http::{self, Method, Request};
+use kernal_api::http::{self, Method};
 use kernal_api::json::{self, Layout, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
@@ -31,7 +32,7 @@ pub struct Counters {
 }
 
 pub struct Upstream {
-    http: http::Client,
+    pub(crate) http: Transport,
     control: Arc<crate::governance::Control>,
     auth: String,
     pub(crate) api: String,
@@ -64,7 +65,7 @@ impl Upstream {
             ..http::Limits::default()
         };
         Ok(Self {
-            http: http::Client::new(limits)?,
+            http: Transport::new(limits)?,
             control,
             auth: format!("Bearer {}", identity.token()),
             api: identity.api_base(),
@@ -128,12 +129,7 @@ impl Upstream {
         dispatch.start();
         let response = self
             .http
-            .execute(Request {
-                method: Method::Get,
-                url: &url,
-                headers: &headers,
-                body: &[],
-            })
+            .send(Effect::Read, Method::Get, &url, &headers, &[])
             .await?;
         let status = response.status();
         let new_etag = header_str(&response, "etag");
@@ -245,18 +241,19 @@ impl Upstream {
         let _ = batch.done.send(Arc::new(result));
     }
 
-    /// Send a caller's `/graphql` body as-is; `(status, response body)`.
+    /// Send a caller's read-only `/graphql` body as-is; `(status, response body)`.
     pub async fn graphql_raw(&self, body: &[u8]) -> Result<(u16, Vec<u8>), String> {
         let dispatch = self
             .control
             .enter("graphql", false, false, crate::governance::Event::Http)
             .await
             .map_err(|error| error.to_string())?;
-        self.graphql_dispatched(body, dispatch).await
+        self.graphql_dispatched(Effect::Read, body, dispatch).await
     }
 
     pub(crate) async fn graphql_dispatched(
         &self,
+        effect: Effect,
         body: &[u8],
         mut dispatch: crate::governance::Dispatch,
     ) -> Result<(u16, Vec<u8>), String> {
@@ -269,12 +266,7 @@ impl Upstream {
         ];
         let response = self
             .http
-            .execute(Request {
-                method: Method::Post,
-                url: &url,
-                headers: &headers,
-                body,
-            })
+            .send(effect, Method::Post, &url, &headers, body)
             .await
             .map_err(|e| e.to_string())?;
         let status = response.status();
@@ -314,12 +306,7 @@ impl Upstream {
         dispatch.start();
         let response = self
             .http
-            .execute(Request {
-                method: Method::Post,
-                url: &url,
-                headers: &headers,
-                body: &body,
-            })
+            .send(Effect::Read, Method::Post, &url, &headers, &body)
             .await
             .map_err(|e| e.to_string())?;
         let status = response.status();
