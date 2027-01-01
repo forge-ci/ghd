@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import http.server
 import json
+import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import pytest
+
+from ghd.platforms import cli_binary_name, is_windows
 
 ResourceCli = tuple[Callable[..., subprocess.CompletedProcess[str]], Path]
 
@@ -190,3 +196,156 @@ def test_controlled_snapshot_refuses_an_old_daemon_that_ignores_policy(
             endpoint.write_bytes(original)
             server.shutdown()
             thread.join(timeout=5)
+
+
+def test_writers_lists_a_live_write_and_never_clears_it(
+    resource_cli: ResourceCli,
+) -> None:
+    invoke, trace = resource_cli
+    assert json.loads(invoke("writers", native=True).stdout) == {"writers": []}
+    hold = trace.with_name("operation-hold")
+    hold.write_text("held", encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        write = pool.submit(
+            invoke, "issue", "edit", "42", "-R", "o/r", "--title", "changed"
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while not trace.with_name("operation-started").exists():
+                assert time.monotonic() < deadline, "the write did not start"
+                time.sleep(0.01)
+            cleared = json.loads(invoke("writers", "clear", native=True).stdout)
+            status = json.loads(invoke("daemon", "status", native=True).stdout)
+        finally:
+            hold.write_text("released", encoding="utf-8")
+        assert write.result().returncode == 0
+    assert cleared["cleared"] == 0 and cleared["repaired"] is False
+    assert [writer["state"] for writer in cleared["writers"]] == ["running"]
+    assert cleared["writers"][0]["pids"]
+    assert [writer["state"] for writer in status["writers"]] == ["running"]
+    assert status["status"] == "healthy" and status["other_daemons"] == []
+    assert json.loads(invoke("writers", native=True).stdout) == {"writers": []}
+
+
+def test_writers_clear_repairs_a_partly_deleted_journal(
+    resource_cli: ResourceCli,
+) -> None:
+    invoke, trace = resource_cli
+    write = ("issue", "edit", "42", "-R", "o/r", "--title", "changed")
+    assert invoke(*write).returncode == 0
+    (trace.parent / "state" / "coherence-v1" / "journal").unlink()
+    broken = invoke(*write)
+    assert broken.returncode != 0 and "ghd writers clear" in broken.stderr
+    repaired = invoke("writers", "clear", native=True)
+    assert repaired.returncode == 0, repaired.stderr
+    assert json.loads(repaired.stdout)["repaired"] is True
+    assert invoke(*write).returncode == 0
+
+
+def daemon_status(invoke: Callable[..., subprocess.CompletedProcess[str]]) -> str:
+    return str(json.loads(invoke("daemon", "status", native=True).stdout)["status"])
+
+
+@pytest.mark.parametrize("resource_cli", [{"GHD_IDLE_EXIT_MS": "1500"}], indirect=True)
+def test_an_idle_daemon_exits_but_not_while_it_serves(
+    resource_cli: ResourceCli,
+) -> None:
+    invoke, trace = resource_cli
+    args = ("issue", "view", "42", "-R", "o/r", "--json", "title")
+    hold = trace.with_name("operation-hold")
+    hold.write_text("held", encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(invoke, *args)
+        try:
+            deadline = time.monotonic() + 5
+            while not trace.with_name("operation-started").exists():
+                assert time.monotonic() < deadline, "upstream did not start"
+                time.sleep(0.01)
+            time.sleep(3.2)
+        finally:
+            hold.write_text("released", encoding="utf-8")
+        served = pending.result()
+    assert served.returncode == 0, "two idle periods passed while it was serving"
+    # Status itself is a request, so leave the daemon alone before asking.
+    time.sleep(5)
+    assert daemon_status(invoke) == "missing"
+
+
+@pytest.mark.parametrize("resource_cli", [{"GHD_IDLE_EXIT_MS": "0"}], indirect=True)
+def test_idle_exit_can_be_turned_off(resource_cli: ResourceCli) -> None:
+    invoke, _ = resource_cli
+    time.sleep(2)
+    assert daemon_status(invoke) == "healthy"
+
+
+def test_a_new_daemon_retires_an_older_protocol(resource_cli: ResourceCli) -> None:
+    invoke, trace = resource_cli
+    own = next((trace.parent / "state").glob("identities-v1/*/endpoint-p*"))
+    asked: list[str] = []
+    done = threading.Event()
+
+    class OlderDaemon(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def do_POST(self) -> None:  # pylint: disable=invalid-name
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            done.set()
+
+    with http.server.HTTPServer(("127.0.0.1", 0), OlderDaemon) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        older = own.with_name("endpoint-p6")
+        older.write_text(f"{server.server_port} old-token\n", encoding="utf-8")
+        older.chmod(0o600)
+        try:
+            restarted = invoke("daemon", "restart", native=True)
+            assert restarted.returncode == 0, restarted.stderr
+            assert done.wait(10), "the older daemon was never asked to stop"
+            assert set(asked) == {"/v1/admin/stop"}
+        finally:
+            older.unlink(missing_ok=True)
+            assert invoke("daemon", "stop", native=True).returncode == 0
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+@pytest.mark.skipif(is_windows(), reason="a running program cannot be replaced")
+def test_a_replaced_program_still_serves_and_restart_keeps_running_reads(
+    resource_cli: ResourceCli, tmp_path: Path
+) -> None:
+    invoke, trace = resource_cli
+    installed = Path(sys.executable).parent / cli_binary_name()
+    program = tmp_path / ("upgraded-" + cli_binary_name())
+    shutil.copy2(installed, program)
+    context: dict[str, str | None] = {"GHD_EXE": str(program)}
+    args = ("issue", "view", "42", "-R", "o/r", "--json", "title")
+    hold = trace.with_name("operation-hold")
+    try:
+        assert invoke("daemon", "stop", native=True).returncode == 0
+        started = invoke("daemon", "start", native=True, context=context)
+        assert started.returncode == 0, started.stderr
+        program.unlink()
+        shutil.copy2(installed, program)
+        upgraded = invoke(*args)
+        assert upgraded.returncode == 0, upgraded.stderr
+        hold.write_text("held", encoding="utf-8")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(invoke, "issue", "view", "43", *args[3:])
+            try:
+                deadline = time.monotonic() + 5
+                while not trace.with_name("operation-started").exists():
+                    assert time.monotonic() < deadline, "upstream did not start"
+                    time.sleep(0.01)
+                restarted = invoke("daemon", "restart", native=True, context=context)
+            finally:
+                hold.write_text("released", encoding="utf-8")
+            result = pending.result()
+        assert restarted.returncode == 0, restarted.stderr
+        assert result.returncode == 0, "the restart cut off a running read"
+        assert daemon_status(invoke) == "healthy"
+    finally:
+        assert invoke("daemon", "stop", native=True).returncode == 0

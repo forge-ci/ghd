@@ -1,5 +1,6 @@
 //! Bounded payload-free request evidence; raw arguments are never retained.
 use crate::{governance, server::State};
+use ghd_core::refusal::Refused;
 use ghd_core::{
     json_codec::{self, ObjectWriter, ToJsonValue},
     proto::GhReadRequest,
@@ -115,6 +116,7 @@ struct Outcome {
     waited: bool,
     unknown: bool,
     dispatches: Option<u64>,
+    refusal: Option<Refused>,
 }
 kernal_api::task_local! { static CURRENT: Arc<Mutex<Outcome>> = LEDGER_STORAGE; }
 pub(crate) struct Ledger {
@@ -322,6 +324,35 @@ pub(crate) fn waited() {
         }
     });
 }
+/// Note why this request could not be sent to GitHub.
+pub(crate) fn refused(refusal: Refused) {
+    let _ = CURRENT.try_with(|outcome| {
+        if let Ok(mut outcome) = outcome.lock() {
+            outcome.refusal = Some(refusal);
+        }
+    });
+}
+/// Run work that several requests share, and hand back its refusal for each.
+pub(crate) async fn shared<T>(work: impl Future<Output = T>) -> (T, Option<Refused>) {
+    let outcome = Arc::<Mutex<Outcome>>::default();
+    let value = CURRENT.scope(Arc::clone(&outcome), work).await;
+    let refusal = outcome.lock().ok().and_then(|outcome| outcome.refusal);
+    (value, refusal)
+}
+/// Name the refusal in the reply, unless the request was answered anyway.
+fn explained(response: Response, outcome: &Mutex<Outcome>) -> Response {
+    let refusal = outcome.lock().ok().and_then(|outcome| {
+        outcome
+            .refusal
+            .filter(|_| matches!(outcome.source.as_str(), "" | "refused"))
+    });
+    match refusal {
+        Some(refusal) => response
+            .with_header(ghd_core::refusal::HEADER, &refusal.header())
+            .unwrap_or_default(),
+        None => response,
+    }
+}
 pub(crate) struct Capture(Arc<Mutex<Outcome>>);
 pub(crate) fn capture() -> Option<Capture> {
     CURRENT.try_with(|v| Capture(Arc::clone(v))).ok()
@@ -342,7 +373,7 @@ pub(crate) fn unknown_dispatches() {
 }
 pub(crate) async fn track(state: &State, request: &Request, path: &str) -> Response {
     let event = state.ledger.begin(request, path);
-    CURRENT
+    let response = CURRENT
         .scope(Arc::clone(&event.outcome), async {
             match path {
                 "/v1/pr/view" => crate::server::pr_view(state, request.body()).await,
@@ -352,7 +383,8 @@ pub(crate) async fn track(state: &State, request: &Request, path: &str) -> Respo
                 _ => Response::default(),
             }
         })
-        .await
+        .await;
+    explained(response, &event.outcome)
 }
 #[expect(
     deprecated,

@@ -190,8 +190,10 @@ Daemon-managed upstream operations share four dispatch slots, with at most
 three routine operations so one remains available to essential work.
 `GHD_RATE_RESERVE` (default 0) protects that many estimated remaining units in
 each observed bucket. A known empty bucket still refuses calls at reserve 0.
-Daemon GraphQL writes and REST requests with explicit no-cache policy may use
-a positive reserve; they cannot bypass exhaustion or provider cooldown. Fresh
+Daemon GraphQL writes and `snapshot --fresh` may use a positive reserve; they
+cannot bypass exhaustion
+or provider cooldown. Skipping the cache, by option or by header, gives a read
+no extra budget. Fresh
 cache hits use no dispatch slot. A forced origin read fails explicitly when
 refused and never receives an old body as a fallback.
 
@@ -215,6 +217,20 @@ meter. Validated 304s release their unused reservation. Stats keep actual
 provider observations separate from dispatch counts and estimates. The scope
 is daemon-managed HTTP/read routes; interactive and native passthrough streams
 and separately invoked gh processes are not intercepted.
+
+**When ghd holds a call back.** If a cooldown, an empty budget or full dispatch
+slots stop a managed call, ghd exits with code 75 and ends stderr with one
+line for scripts:
+
+```text
+ghd-refusal: {"refused":true,"reason":"github_cooldown","retry_after_seconds":42}
+```
+
+`reason` is `github_cooldown`, `github_budget_low` or `ghd_busy`. The call was
+not sent, so it is safe to repeat. `ghd --wait SECONDS gh ...` (1 to 3600) does
+that for you: it waits and repeats the call as long as the retry time fits. An
+answer from GitHub, such as a 404 or a 429, keeps gh's own exit code.
+`ghd snapshot` also exits 75 for these reasons, and 3 for other refusals.
 
 `GHD_CALLER_ID` optionally labels a caller (at most 256 UTF-8 bytes); labels and
 the default working-directory identity are hashed before reporting. Caller
@@ -340,8 +356,13 @@ An intent names its processes, so one left by a killed ghd resolves once its
 `gh` has exited too. Daemon writes hold a 90-second lease, longer than one
 upstream request can last; a lost reply ends the fence 15 seconds later.
 Intents written by ghd 0.3.1 and earlier name nobody and end after 15 minutes.
-Never remove the journal to get past a fence: without it, every read goes to
-GitHub and uses budget until it is restored.
+`ghd writers` lists the unresolved writes with their age, processes and state:
+`running`, `leased` (ends by itself) or `unproven` (ends after a fixed time).
+`ghd writers clear` resolves only writes proven to be over, which the next read
+does anyway. It also rebuilds a journal whose files were partly deleted, and
+then holds the cache back for 15 minutes in case an unseen write is running.
+Never remove the journal by hand: without it, writes are refused and every read
+goes to GitHub.
 
 Native GraphQL requests parse the complete document, honor `operationName`
 and refuse malformed, ambiguous or subscription operations before upstream
@@ -498,10 +519,25 @@ flags and the refusal diagnostic. Configuration/transport errors raise
 
 `ghd daemon status` inspects the current host/credential identity without
 starting it. It prints `healthy` (exit 0), `missing` or `stale` (exit 3) as
-JSON. `ghd daemon start`, `stop` and `restart` serialize maintenance through
+JSON, with everything that can hold a call back: `writers`, `blocks` (reason,
+bucket and retry time) and `other_daemons` that still answer. `ghd daemon start`, `stop` and `restart` serialize maintenance through
 a private lock. Stop is authenticated, never signals a PID, rejects active
 requests/upstream workers, and waits for lifetime ownership release. Retry a
 busy stop once reads finish. `ghd daemon` still runs in the foreground.
+
+Restart does not wait for a busy daemon. The new daemon takes over at once, and
+the old one takes no new requests, finishes its running requests and waits, and
+then exits.
+
+An upgrade needs no restart. A daemon notices within a minute that its program
+file was replaced and hands over in the same way. A new daemon also asks the
+older ones that an upgrade left behind for the same credential to stop, and
+keeps asking until they are idle. ghd 0.3.2 and earlier do not hand over by
+themselves.
+
+A daemon also exits after 30 minutes without a request; the next command starts
+a new one. `GHD_IDLE_EXIT_MS` changes the time, and 0 turns it off, which suits
+a supervised service. A running request or wait is never cut off.
 
 `ghd cache stats` and `ghd cache keys` inspect the running daemon. Keys contain
 only namespace/digest identifiers, counts and accounted retained bytes.
@@ -519,7 +555,8 @@ ghd --ttl 0 gh issue view 42 -R owner/repo --json title
 ```
 
 `--ttl MS` caps this request's freshness window; zero requires revalidation,
-which may use an existing validator. Neither option changes another caller's
+which may use an existing validator. Neither option lifts a limit or a
+cooldown, and a refused read stays refused; use `--wait` for that. Neither option changes another caller's
 defaults or extends origin freshness. Explicit bypass uses its own slot and
 requests HTTP revalidation on API fetches. Unsupported/interactive passthrough
 forms reject cache controls. Python `gh_read(args, no_cache=True)` and
@@ -534,7 +571,7 @@ Set `GHD_CONFIG` to an absolute owner-private JSON file (at most 16 KiB):
 ```
 
 Supported keys are `GHD_FRESH_MS`, `GHD_CACHE_MAX_ENTRIES`,
-`GHD_CACHE_MAX_BYTES`, `GHD_RATE_RESERVE`, `GHD_CACHE_SETTLED_MS`,
+`GHD_CACHE_MAX_BYTES`, `GHD_RATE_RESERVE`, `GHD_CACHE_SETTLED_MS`, `GHD_IDLE_EXIT_MS`,
 `GHD_CACHE_DISK` (integer 0/1), and `GHD_CACHE_TTLS` (command/ms object).
 Other numeric settings require nonnegative integers. Unknown keys, invalid
 types and unreadable/non-private files fail explicitly. Environment settings

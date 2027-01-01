@@ -4,6 +4,7 @@
 //! cached GraphQL answer is guarded by its entity's REST ETag.
 
 use crate::transport::{Effect, Transport};
+use ghd_core::refusal::Refused;
 use kernal_api::async_engine::{self, BroadcastSender, Mutex};
 use kernal_api::http::{self, Method};
 use kernal_api::json::{self, Layout, Value};
@@ -43,7 +44,7 @@ pub struct Upstream {
     batch_permits: async_engine::Semaphore,
 }
 
-type BatchResult = Arc<Result<HashMap<u64, Fields>, String>>;
+type BatchResult = Arc<(Result<HashMap<u64, Fields>, String>, Option<Refused>)>;
 
 struct Batch {
     prs: BTreeMap<u64, BTreeSet<String>>,
@@ -217,7 +218,11 @@ impl Upstream {
             .recv()
             .await
             .map_err(|e| format!("batch dropped: {e:?}"))?;
-        match result.as_ref() {
+        let (prs, refusal) = result.as_ref();
+        if let Some(refusal) = refusal {
+            crate::ledger::refused(*refusal);
+        }
+        match prs {
             Ok(prs) => prs
                 .get(&number)
                 .cloned()
@@ -236,17 +241,15 @@ impl Upstream {
             return;
         };
         let query = build_query(&key.0, &key.1, &batch.prs);
-        let result = self
-            .graphql(&query)
-            .await
-            .and_then(|data| split(&data, &batch.prs));
+        let (data, refusal) = crate::ledger::shared(self.graphql(&query)).await;
+        let result = data.and_then(|data| split(&data, &batch.prs));
         self.counters
             .graphql_queries
             .fetch_add(1, Ordering::Relaxed);
         self.counters
             .graphql_prs
             .fetch_add(batch.prs.len() as u64, Ordering::Relaxed);
-        let _ = batch.done.send(Arc::new(result));
+        let _ = batch.done.send(Arc::new((result, refusal)));
     }
 
     /// Send a caller's read-only `/graphql` body as-is; `(status, response body)`.

@@ -59,6 +59,7 @@ pub enum EnvKey {
     GhdFreshMs,
     GhdGhPath,
     GhdIdentityTest,
+    GhdIdleExitMs,
     GhdLogArgs,
     GhdManagedGhDir,
     GhdPassthrough,
@@ -143,6 +144,7 @@ impl EnvKey {
         Self::GhdFreshMs,
         Self::GhdGhPath,
         Self::GhdIdentityTest,
+        Self::GhdIdleExitMs,
         Self::GhdLogArgs,
         Self::GhdManagedGhDir,
         Self::GhdPassthrough,
@@ -227,6 +229,7 @@ impl EnvKey {
             Self::GhdFreshMs => "GHD_FRESH_MS",
             Self::GhdGhPath => "GHD_GH_PATH",
             Self::GhdIdentityTest => "GHD_IDENTITY_TEST",
+            Self::GhdIdleExitMs => "GHD_IDLE_EXIT_MS",
             Self::GhdLogArgs => "GHD_LOG_ARGS",
             Self::GhdManagedGhDir => "GHD_MANAGED_GH_DIR",
             Self::GhdPassthrough => "GHD_PASSTHROUGH",
@@ -288,6 +291,7 @@ impl EnvKey {
             | Self::GhdFreshMs
             | Self::GhdGhPath
             | Self::GhdIdentityTest
+            | Self::GhdIdleExitMs
             | Self::GhdLogArgs
             | Self::GhdManagedGhDir
             | Self::GhdPassthrough

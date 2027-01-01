@@ -23,7 +23,9 @@ pub fn state_dir() -> io::Result<PathBuf> {
 /// The client/daemon wire protocol. Bump it on ANY change to a request or
 /// response field or its meaning (e.g. 2: `PrViewRequest.compact`, #23;
 /// 6: identity-isolated coherent caching & snapshots, #18).
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
+/// What a daemon that no longer takes requests answers, always with HTTP 503.
+pub const STOPPING: &str = "daemon is stopping; retry after restart";
 
 /// `<name>-p<PROTOCOL>`: per-protocol state files (endpoint, lock, log).
 pub fn versioned(name: &str) -> String {

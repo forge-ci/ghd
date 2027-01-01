@@ -416,7 +416,7 @@ async fn fetch(
         .control
         .enter(
             category,
-            rest.force_refresh || rest.rate_limit,
+            rest.rate_limit,
             rest.rate_limit,
             crate::governance::Event::Process,
         )

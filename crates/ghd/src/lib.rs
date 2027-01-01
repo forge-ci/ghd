@@ -18,7 +18,7 @@
 
 pub use ghd_core::{
     cache_policy, cli, client, coherence, compat, durable, endpoint, env, fields, governor,
-    governor_ledger, identity, json_codec, managed, operation, operations, proto, reads,
+    governor_ledger, identity, json_codec, managed, operation, operations, proto, reads, refusal,
     request_policy, resource, rest, retention, snapshot, version_banner,
 };
 

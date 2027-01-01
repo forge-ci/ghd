@@ -389,9 +389,9 @@ next answer. Actual dispatch is never replayed automatically.
 Essential admission precedes a GraphQL mutation's write intent, so a refused
 mutation does not leave a false uncertain-write fence. Accepted writes still
 record intent before actual upstream dispatch, invalidate retained generations,
-and retain intent for a bounded settling time when completion is uncertain. Explicit no-cache REST reads
-and fresh quota introspection can use the protected slot; only introspection
-bypasses quota/cooldown refusal. Fresh cache hits need no governed dispatch.
+and retain intent for a bounded settling time when completion is uncertain. Fresh
+snapshots and quota introspection share the protected slot with mutations; only
+introspection bypasses quota/cooldown refusal. A cache bypass has no budget privilege. Fresh cache hits need no governed dispatch.
 There is no hidden stale fallback and no automatic upstream retry loop.
 
 A task-local caller digest is carried separately from protobuf body keys and
