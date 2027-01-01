@@ -2,7 +2,7 @@
 
 use crate::{
     gh_executor, gh_reads, gh_render, run_collection,
-    server::{State, read_epoch},
+    server::{State, current},
 };
 use ghd_core::{
     json_codec::{ObjectWriter, ToJsonValue},
@@ -26,6 +26,8 @@ pub struct Entry {
     pub(crate) etag: Option<String>,
     pub(crate) validated: Option<Instant>,
     pub(crate) ttl: Duration,
+    /// Entries from an earlier epoch need a 304 before they are served.
+    pub(crate) epoch: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -187,9 +189,9 @@ pub async fn run(
     state: &State,
     request: &GhReadRequest,
     plan: &ReadPlan,
+    epoch: Option<u64>,
 ) -> io::Result<GhReadResponse> {
     let rest = required_rest(plan)?;
-    let epoch = read_epoch(state).await?;
     let _admission = crate::retention::admit(state).await?;
     let key = crate::retention::key("rest", gh_reads::key(request, plan).as_bytes());
     let slot = crate::retention::rest(state, &key).await;
@@ -206,7 +208,6 @@ pub async fn run(
         return Ok(response);
     }
     let response = fetch(state, request, rest, entry.as_ref()).await?;
-    state.journal.confirm(epoch)?;
     let (status, etag, body) = match run_collection::included_response(&response.stdout) {
         Ok(decoded) => decoded,
         Err(_) if response.exit_code != 0 => {
@@ -227,9 +228,13 @@ pub async fn run(
     state.rest_counters.observe(headers)?;
     let policy = policy(headers, Duration::MAX);
     if status == 304 && matches!(response.exit_code, 0 | 1) {
-        let response = revalidated(state, request, plan, &mut entry, etag, &policy, epoch).await?;
-        retain(state, &key, &slot, &mut entry, policy.store, epoch).await?;
-        *retained = entry;
+        let response = revalidated(state, request, plan, &mut entry, etag, &policy).await?;
+        if let Some(at) = epoch.filter(|_| current(state, epoch)) {
+            retain(state, &key, &slot, &mut entry, policy.store, at).await?;
+            if current(state, epoch) {
+                *retained = entry;
+            }
+        }
         return Ok(response);
     }
     if response.exit_code != 0 {
@@ -246,7 +251,9 @@ pub async fn run(
         "fetched",
     )
     .await?;
-    state.journal.confirm(epoch)?;
+    let Some(at) = epoch.filter(|_| current(state, epoch)) else {
+        return Ok(rendered);
+    };
     if status == 200 && response.exit_code == 0 && policy.store && !rest.rate_limit {
         entry = Some(Entry {
             body,
@@ -254,12 +261,15 @@ pub async fn run(
             etag,
             validated: Some(Instant::now()),
             ttl: policy.ttl,
+            epoch: at,
         });
     } else {
         entry = None;
     }
-    retain(state, &key, &slot, &mut entry, true, epoch).await?;
-    *retained = entry;
+    retain(state, &key, &slot, &mut entry, true, at).await?;
+    if current(state, epoch) {
+        *retained = entry;
+    }
     Ok(rendered)
 }
 
@@ -270,7 +280,6 @@ async fn revalidated(
     entry: &mut Option<Entry>,
     etag: Option<String>,
     policy: &Policy,
-    epoch: u64,
 ) -> io::Result<GhReadResponse> {
     let cached = entry
         .as_mut()
@@ -292,7 +301,7 @@ async fn revalidated(
     if policy.specified {
         cached.ttl = policy.ttl;
     }
-    let response = render(
+    render(
         state,
         request,
         plan,
@@ -301,9 +310,7 @@ async fn revalidated(
         0,
         "revalidated",
     )
-    .await?;
-    state.journal.confirm(epoch)?;
-    Ok(response)
+    .await
 }
 
 fn required_rest(plan: &ReadPlan) -> io::Result<&ghd_core::rest::RestPlan> {
@@ -338,11 +345,11 @@ async fn retain(
         *entry = None;
     }
     if let Some(entry) = entry {
-        crate::persistence::save_rest(state, key, epoch, entry).await?;
+        entry.epoch = epoch;
+        crate::persistence::save_rest(state, key, epoch, entry).await
     } else {
-        crate::persistence::forget(state, key, epoch).await?;
+        crate::persistence::forget(state, key, epoch).await
     }
-    state.journal.confirm(epoch)
 }
 
 async fn fresh(
@@ -350,11 +357,12 @@ async fn fresh(
     request: &GhReadRequest,
     plan: &ReadPlan,
     entry: Option<&Entry>,
-    epoch: u64,
+    epoch: Option<u64>,
 ) -> io::Result<Option<GhReadResponse>> {
     let allowed = !plan.rest.as_ref().is_some_and(|rest| rest.force_refresh);
     let Some(cached) = entry.filter(|entry| {
         allowed
+            && Some(entry.epoch) == epoch
             && entry.validated.is_some_and(|at| {
                 at.elapsed()
                     < entry.ttl.min(crate::policy::ttl(state.policy.command(
@@ -366,7 +374,6 @@ async fn fresh(
     }) else {
         return Ok(None);
     };
-    state.journal.confirm(epoch)?;
     let response = render(
         state,
         request,
@@ -377,7 +384,9 @@ async fn fresh(
         "fresh",
     )
     .await?;
-    state.journal.confirm(epoch)?;
+    if !current(state, epoch) {
+        return Ok(None);
+    }
     state.rest_counters.fresh.fetch_add(1, Ordering::Relaxed);
     Ok(Some(response))
 }

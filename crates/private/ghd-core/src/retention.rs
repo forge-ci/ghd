@@ -59,6 +59,18 @@ impl<V> Cache<V> {
         }
     }
 
+    /// Drop every entry the caller no longer wants.
+    pub fn retain(&mut self, mut keep: impl FnMut(&V) -> bool) {
+        let dropped: Vec<_> = self
+            .ordered()
+            .filter(|(_, value)| !keep(value))
+            .map(|(key, _)| key.to_owned())
+            .collect();
+        for key in dropped {
+            self.remove(&key);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
@@ -99,6 +111,17 @@ mod tests {
         assert_eq!(cache.usage(), (1, 9));
         assert!(!cache.insert("a".into(), 5, 11));
         assert_eq!(cache.usage(), (0, 0));
+    }
+
+    #[test]
+    fn retain_drops_entries_with_their_weight() {
+        let mut cache = Cache::new(4, 10);
+        for (key, value) in [("a", 1), ("b", 2), ("c", 3)] {
+            assert!(cache.insert(key.into(), value, 3));
+        }
+        cache.retain(|value| *value != 2);
+        assert_eq!(cache.usage(), (2, 6));
+        assert_eq!(cache.order, ["a", "c"]);
     }
 
     #[test]

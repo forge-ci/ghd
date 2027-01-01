@@ -317,12 +317,15 @@ shims are rejected.
 Known safe reads pass through without a write fence. Mutations and unknown
 commands record an intent in the shared write journal before dispatch. Every
 daemon checks the journal before and after cached reads. A completed write
-advances the generation and invalidates PR, raw GraphQL, resource-read and REST caches,
-including results still in flight. This also works when a daemon was stopped
+advances the generation: PR, raw GraphQL and snapshot entries are dropped, and
+resource and REST entries are served again only once GitHub confirms them, by
+ETag where there is one. A read that a write overtakes is returned to its
+caller but not stored. This also works when a daemon was stopped
 while a subprocess performed the write.
 
-While a write is active, cached reads fail explicitly rather than returning
-pre-write data. The intent resolves when the writer stops, whatever its exit
+While a write is active, reads keep working: each one goes to GitHub, on the
+same host and credential, and nothing is read from or added to the cache. The
+intent resolves when the writer stops, whatever its exit
 code, and always starts a new generation: a failed write may have partly
 succeeded, so nothing cached before or during it is served again.
 
@@ -330,8 +333,8 @@ An intent names its processes, so one left by a killed ghd resolves once its
 `gh` has exited too. Daemon writes hold a 90-second lease, longer than one
 upstream request can last; a lost reply ends the fence 15 seconds later.
 Intents written by ghd 0.3.1 and earlier name nobody and end after 15 minutes.
-Never remove the journal to get past a fence: a missing journal blocks reads
-until it is restored.
+Never remove the journal to get past a fence: without it, every read goes to
+GitHub and uses budget until it is restored.
 
 Native GraphQL requests parse the complete document, honor `operationName`
 and refuse malformed, ambiguous or subscription operations before upstream
@@ -495,8 +498,8 @@ busy stop once reads finish. `ghd daemon` still runs in the foreground.
 
 `ghd cache stats` and `ghd cache keys` inspect the running daemon. Keys contain
 only namespace/digest identifiers, counts and accounted retained bytes.
-`ghd cache flush` advances the shared mutation generation, invalidating active
-publishers, all identity partitions and restart bodies, then clears local
+`ghd cache flush` advances the shared mutation generation, so active reads are
+not stored, and invalidates all identity partitions and restart bodies, then clears local
 retention. It does not reset governor cooldown or resolve uncertain writes.
 These inspection/flush commands do not auto-start a missing daemon.
 

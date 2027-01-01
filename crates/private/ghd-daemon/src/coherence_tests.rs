@@ -164,7 +164,7 @@ async fn request(port: u16, key: &str, query: &str) -> (u16, GraphqlResponse) {
     reason = "test drives bounded futures on a dedicated test runtime"
 )]
 #[test]
-fn mutation_clears_both_cache_tiers_and_rejects_an_old_inflight_result() {
+fn an_overtaken_read_is_returned_but_never_stored() {
     let runtime = RuntimeBuilder::multi_thread()
         .enable_all()
         .build()
@@ -188,14 +188,16 @@ fn mutation_clears_both_cache_tiers_and_rejects_an_old_inflight_result() {
         .await;
         assert_eq!(status, 200);
         assert!(reply.error.is_empty());
-        assert_eq!(harness.state.retained.lock().await.usage(), (0, 0));
-        harness.release.notify_one();
-        let (status, stale) = pending.await.expect("pending reader");
-        assert_eq!(status, 409);
-        assert!(
-            stale.json.is_empty(),
-            "old in-flight body cannot be returned as current"
+        assert_eq!(
+            harness.state.retained.lock().await.usage().0,
+            2,
+            "only entries an ETag can confirm outlive a write"
         );
+        harness.release.notify_one();
+        let (status, overtaken) = pending.await.expect("pending reader");
+        assert_eq!(status, 200);
+        assert_eq!(overtaken.json, br#"{"data":{"version":0}}"#);
+        assert_eq!(overtaken.source, "fetched");
         let (status, fresh) = request(harness.port, &harness.key, "{ version }").await;
         assert_eq!(status, 200);
         assert_eq!(fresh.json, br#"{"data":{"version":1}}"#);
@@ -231,7 +233,7 @@ fn uncertain_mutation_leaves_a_restart_visible_fence_that_ends() {
             "restart cannot forget the uncertainty"
         );
         let (status, read) = request(harness.port, &harness.key, "{ version }").await;
-        assert_eq!(status, 409);
+        assert_eq!(status, 502, "the read asks GitHub instead of being refused");
         assert!(read.json.is_empty());
         // The fence ends by itself, without bringing the old epoch back.
         async_engine::sleep(Duration::from_secs(4)).await;
@@ -239,6 +241,35 @@ fn uncertain_mutation_leaves_a_restart_visible_fence_that_ends() {
         assert!(journal.epoch().expect("the write has settled") > 1);
         let (status, _) = request(harness.port, &harness.key, "{ version }").await;
         assert_eq!(status, 502, "the read reaches the disabled upstream again");
+    });
+}
+
+#[expect(
+    deprecated,
+    reason = "test drives bounded futures on a dedicated test runtime"
+)]
+#[test]
+fn reads_during_a_write_ask_github_and_store_nothing() {
+    let runtime = RuntimeBuilder::multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.run(async {
+        let harness = Harness::start(false).await;
+        harness.release.notify_one();
+        let source = async || {
+            let (status, reply) = request(harness.port, &harness.key, "{ version }").await;
+            assert_eq!(status, 200, "{}", reply.error);
+            reply.source
+        };
+        assert_eq!(source().await, "fetched");
+        assert_eq!(source().await, "fresh");
+        let write = harness.state.journal.begin().expect("another writer");
+        assert_eq!(source().await, "fetched");
+        assert_eq!(source().await, "fetched", "nothing read meanwhile is kept");
+        write.finish().expect("the write ends");
+        assert_eq!(source().await, "fetched", "nor is the body from before it");
+        assert_eq!(source().await, "fresh");
     });
 }
 

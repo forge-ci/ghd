@@ -122,7 +122,7 @@ def test_configuration_precedence_and_invalid_restart_preserve_custody(
         assert invoke("daemon", "stop", native=True).returncode == 0
 
 
-def test_stop_refuses_active_work_and_flush_fences_old_publishers(
+def test_stop_refuses_active_work_and_flush_keeps_overtaken_reads_out(
     resource_cli: ResourceCli,
 ) -> None:
     invoke, trace = resource_cli
@@ -143,11 +143,12 @@ def test_stop_refuses_active_work_and_flush_fences_old_publishers(
         finally:
             hold.write_text("released", encoding="utf-8")
         result = pending.result()
-    assert result.returncode != 0
-    assert not result.stdout
+    assert result.returncode == 0, result.stderr
     retry = invoke(*args)
     assert retry.returncode == 0, retry.stderr
-    assert len(trace.read_text(encoding="utf-8").splitlines()) == 2
+    assert len(trace.read_text(encoding="utf-8").splitlines()) == 2, (
+        "the overtaken read was returned but must not be cached"
+    )
 
 
 def test_controlled_snapshot_refuses_an_old_daemon_that_ignores_policy(

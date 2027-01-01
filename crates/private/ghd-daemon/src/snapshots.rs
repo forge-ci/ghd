@@ -2,7 +2,7 @@
 
 use crate::{
     gh_executor, gh_reads, governance, retention, run_collection,
-    server::{State, read_epoch},
+    server::{State, current, reading},
 };
 use ghd_core::{
     governor::header,
@@ -69,7 +69,7 @@ fn refused(error: impl ToString, age_ms: Option<u64>) -> SnapshotResponse {
 
 pub(crate) async fn handle(state: &State, body: &[u8]) -> Response {
     let response = match SnapshotRequest::decode(body) {
-        Ok(request) => match run(state, request).await {
+        Ok(request) => match reading(state, |epoch| run(state, request, epoch)).await {
             Ok(response) => response,
             Err(error) => refused(error, None),
         },
@@ -119,10 +119,13 @@ fn validated_request(state: &State, request: SnapshotRequest) -> io::Result<(GhR
     deprecated,
     reason = "concurrent snapshot reads share one in-flight cache refresh"
 )]
-async fn run(state: &State, request: SnapshotRequest) -> io::Result<SnapshotResponse> {
+async fn run(
+    state: &State,
+    request: SnapshotRequest,
+    epoch: Option<u64>,
+) -> io::Result<SnapshotResponse> {
     let (backend, spec) = validated_request(state, request)?;
     let arrived = Instant::now();
-    let epoch = read_epoch(state).await?;
     let _admission = retention::admit(state).await?;
     let args = spec.args();
     let repo = format!("{}/{}", spec.owner, spec.repo);
@@ -145,6 +148,7 @@ async fn run(state: &State, request: SnapshotRequest) -> io::Result<SnapshotResp
             || cached
                 .age()
                 .is_some_and(|age| u128::from(age) < ttl.min(cached.ttl).as_millis()))
+        && current(state, epoch)
     {
         let response = cached.response(
             if cached.captured >= arrived {
@@ -155,12 +159,10 @@ async fn run(state: &State, request: SnapshotRequest) -> io::Result<SnapshotResp
             false,
             "",
         )?;
-        state.journal.confirm(epoch)?;
         *retained = entry;
         return Ok(response);
     }
     let outcome = fetch(state, &backend, &spec, &args).await;
-    state.journal.confirm(epoch)?;
     let response = match outcome {
         Ok(next) => {
             let response = if next.stale && !spec.allow_stale {
@@ -179,13 +181,15 @@ async fn run(state: &State, request: SnapshotRequest) -> io::Result<SnapshotResp
             response
         }
         Err(error) => match entry.as_ref() {
-            Some(cached) if spec.allow_stale => {
+            Some(cached) if spec.allow_stale && current(state, epoch) => {
                 cached.response("stale", true, &bounded_reason(&error.to_string()))?
             }
             cached => refused(error, cached.and_then(Entry::age)),
         },
     };
-    state.journal.confirm(epoch)?;
+    if !current(state, epoch) {
+        return Ok(response);
+    }
     if entry.as_ref().is_some_and(|entry| !entry.store) {
         entry = None;
     }
@@ -199,10 +203,10 @@ async fn run(state: &State, request: SnapshotRequest) -> io::Result<SnapshotResp
         weight,
     )
     .await
+        && current(state, epoch)
     {
         *retained = entry;
     }
-    state.journal.confirm(epoch)?;
     Ok(response)
 }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -145,6 +146,48 @@ def test_cli_mutation_with_no_daemon_invalidates_restart_validator(
     assert not any(word.startswith("If-None-Match:") for word in api_calls[1]), (
         api_calls
     )
+
+
+def test_a_write_makes_cached_bodies_revalidate(resource_cli: ResourceCli) -> None:
+    invoke, trace = resource_cli
+    read = ("api", "fixture/body")
+    first = invoke(*read)
+    assert first.returncode == 0, first.stderr
+    mutation = invoke("issue", "edit", "42", "-R", "o/r", "--title", "changed")
+    assert mutation.returncode == 0, mutation.stderr
+    second = invoke(*read, context={"GHD_DEBUG": "1"})
+    assert second.returncode == 0, second.stderr
+    assert second.stdout == first.stdout
+    assert "ghd: revalidated" in second.stderr, "a write must not drop the ETag"
+    calls = [
+        json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(word.startswith("If-None-Match:") for word in calls[-1]), calls
+
+
+def test_reads_keep_working_while_a_write_runs(resource_cli: ResourceCli) -> None:
+    invoke, trace = resource_cli
+    read = ("api", "fixture/body")
+    first = invoke(*read)
+    assert first.returncode == 0, first.stderr
+    hold = trace.with_name("operation-hold")
+    hold.write_text("held", encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        write = pool.submit(
+            invoke, "issue", "edit", "42", "-R", "o/r", "--title", "changed"
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while not trace.with_name("operation-started").exists():
+                assert time.monotonic() < deadline, "the write did not start"
+                time.sleep(0.01)
+            during = [invoke(*read, context={"GHD_DEBUG": "1"}) for _ in range(2)]
+        finally:
+            hold.write_text("released", encoding="utf-8")
+        assert write.result().returncode == 0
+    for response in during:
+        assert response.returncode == 0, response.stderr
+        assert "ghd: fetched" in response.stderr, "no cached body during a write"
 
 
 @pytest.mark.parametrize("resource_cli", [{"GHD_CACHE_DISK": "1"}], indirect=True)
