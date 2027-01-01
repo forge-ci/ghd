@@ -43,3 +43,29 @@ def test_a_skipped_producer_never_reaches_a_publish() -> None:
                 # success already requires precheck's.
                 name == "publish" and producer == "precheck"
             ), (name, producer)
+
+
+def test_a_release_requires_the_real_lint_of_the_same_commit() -> None:
+    """Attested PRs skip `dylint` (`soldr lint rust`), so nothing is published
+    unless it ran and passed in the release run, on the candidate commit."""
+    job = _job("release-verify")
+    assert "dylint" in _needs(job)
+    # A [release] PR rehearsal never publishes and may skip dylint on a proof.
+    assert (
+        "(github.event_name == 'pull_request' || needs.dylint.result == 'success')"
+        in _condition(job)
+    )
+    assert "soldr lint rust --check --cross-dylint" in _job("dylint")
+    # A release dispatch runs from main, which may have moved past the candidate.
+    assert (
+        "ref: ${{ fromJSON(needs.precheck.outputs.plan || '{}').checkout_ref }}"
+        in _job("dylint")
+    )
+
+
+def test_python_lint_runs_in_the_job_ci_ok_and_the_release_require() -> None:
+    """`soldr lint rust` runs the pyrighter extra but skips the built-in `python`
+    step (ruff check and format), so that needs its own `soldr lint` run."""
+    assert "\n        run: soldr lint python --check\n" in _job("dylint")
+    assert "dylint" in _needs(_job("release-verify"))
+    assert "dylint" in _needs(_job("ci-ok"))
