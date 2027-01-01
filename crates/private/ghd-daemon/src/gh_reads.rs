@@ -330,11 +330,7 @@ async fn execute(
     request: &GhReadRequest,
     args: &[String],
 ) -> io::Result<GhReadResponse> {
-    let category = if args.first().is_some_and(|arg| arg == "api") {
-        ghd_core::governor::rest_category(args.get(1).map_or("", String::as_str))
-    } else {
-        "unknown"
-    };
+    let category = ghd_core::governor::porcelain_category(args);
     let dispatch = state
         .control
         .enter(category, false, false, crate::governance::Event::Process)

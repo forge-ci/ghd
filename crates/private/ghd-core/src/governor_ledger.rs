@@ -1,10 +1,16 @@
 //! Private cross-process governor reservations and durable cooldown.
 
-use crate::{durable::lock_directory, governor::State, platform};
+use crate::{
+    durable::lock_directory,
+    governor::State,
+    owner::{Liveness, Process},
+    platform,
+};
 use prost::Message;
 use std::{io, path::PathBuf};
 
 const MAX_RECORD: usize = 16 * 1024;
+/// Longer than any dispatch; frees a slot nobody can vouch for.
 const LEASE_SECONDS: u64 = 180;
 
 #[derive(Clone, PartialEq, Message)]
@@ -29,6 +35,16 @@ struct Pending {
     category: String,
     #[prost(bool, tag = "6")]
     measurement: bool,
+    #[prost(message, optional, tag = "7")]
+    owner: Option<Process>,
+}
+
+impl Pending {
+    fn orphaned(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.liveness() == Liveness::Exited)
+    }
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -43,6 +59,17 @@ struct Record {
     pending: Vec<Pending>,
     #[prost(uint64, tag = "5")]
     next: u64,
+}
+
+impl Record {
+    /// Free a reservation's slot and return what it had charged.
+    fn release(&mut self, reservation: &Reservation) -> Vec<Charge> {
+        let index = self
+            .pending
+            .iter()
+            .position(|pending| pending.id == reservation.id);
+        index.map_or_else(Vec::new, |index| self.pending.remove(index).charged)
+    }
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -62,6 +89,8 @@ pub struct Ledger {
 
 pub struct Reservation {
     id: u64,
+    category: String,
+    measurement: bool,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -182,17 +211,11 @@ impl Ledger {
         }
         let (_lock, created) = lock_directory(&self.directory)?;
         let mut record = self.record(created)?;
-        let recovery = record
+        // A lost dispatch says nothing about GitHub's limits. Its charge stays,
+        // and a real throttle shows in the next answer, so nobody else waits.
+        record
             .pending
-            .iter()
-            .filter(|pending| pending.deadline <= now)
-            .map(|pending| pending.deadline.saturating_add(60))
-            .max();
-        record.pending.retain(|pending| pending.deadline > now);
-        if let Some(until) = recovery {
-            record.state.blocked_until = record.state.blocked_until.max(until);
-            self.save(&record)?;
-        }
+            .retain(|pending| pending.deadline > now && !pending.orphaned());
         if !measurement {
             record
                 .state
@@ -213,7 +236,7 @@ impl Ledger {
         let mut charged = Vec::new();
         if !measurement {
             for (name, budget) in &mut record.state.buckets {
-                if (name == category || category == "unknown") && budget.reset > now {
+                if name == category && budget.reset > now {
                     if budget.remaining > 0 {
                         charged.push(Charge {
                             name: name.clone(),
@@ -235,9 +258,14 @@ impl Ledger {
             charged,
             category: category.into(),
             measurement,
+            owner: Some(Process::capture(std::process::id())),
         });
         self.save(&record)?;
-        Ok(Reservation { id: record.next })
+        Ok(Reservation {
+            id: record.next,
+            category: category.into(),
+            measurement,
+        })
     }
 
     pub fn finish(
@@ -250,34 +278,24 @@ impl Ledger {
     ) -> io::Result<bool> {
         let (_lock, created) = lock_directory(&self.directory)?;
         let mut record = self.record(created)?;
-        let index = record
-            .pending
-            .iter()
-            .position(|pending| pending.id == reservation.id)
-            .ok_or_else(|| invalid("governor operation lease is missing"))?;
-        let pending = record.pending.remove(index);
+        // A lease that ended early does not make this answer less true.
+        let charged = record.release(&reservation);
         if status == 304 {
-            refund(&mut record.state, &pending.charged);
+            refund(&mut record.state, &charged);
         }
         let previous = record.state.buckets.clone();
-        let observed_body = if pending.category == "graphql" {
+        let observed_body = if reservation.category == "graphql" {
             body
         } else {
             &[]
         };
         let headers = if crate::governor::header(headers, "x-ratelimit-resource").is_none() {
-            format!("{headers}\nx-ratelimit-resource: {}", pending.category)
+            format!("{headers}\nx-ratelimit-resource: {}", reservation.category)
         } else {
             headers.to_owned()
         };
         let failures = record.state.failures;
         let limited = record.state.observe(status, &headers, observed_body, now);
-        if pending.measurement && status == 200 {
-            record.state.observe_resources(body);
-            if !limited {
-                record.state.failures = failures;
-            }
-        }
         // Same-window measurements can arrive out of order. Keep a conservative
         // estimate with minimum reservations; this is not measured point usage.
         for (name, budget) in &mut record.state.buckets {
@@ -287,23 +305,45 @@ impl Ledger {
                 budget.remaining = budget.remaining.min(old.remaining);
             }
         }
-        self.save(&record)?;
-        if now >= pending.deadline {
-            return Err(invalid("governor operation lease expired"));
+        if reservation.measurement && status == 200 {
+            let Record { state, pending, .. } = &mut record;
+            state.measure(body, reservation.id, |name| {
+                pending
+                    .iter()
+                    .flat_map(|pending| &pending.charged)
+                    .filter(|charge| charge.name == name)
+                    .count() as u64
+            });
+            if !limited {
+                state.failures = failures;
+            }
         }
+        for (name, budget) in &mut record.state.buckets {
+            if *name == reservation.category
+                || previous.get(name) != Some(budget)
+                || charged.iter().any(|charge| charge.name == *name)
+            {
+                budget.settled = record.next;
+            }
+        }
+        self.save(&record)?;
         Ok(limited)
     }
 
     pub fn cancel_before_dispatch(&self, reservation: Reservation, _now: u64) -> io::Result<()> {
         let (_lock, created) = lock_directory(&self.directory)?;
         let mut record = self.record(created)?;
-        let index = record
-            .pending
-            .iter()
-            .position(|pending| pending.id == reservation.id)
-            .ok_or_else(|| invalid("governor operation lease is missing"))?;
-        let pending = record.pending.remove(index);
-        refund(&mut record.state, &pending.charged);
+        let charged = record.release(&reservation);
+        refund(&mut record.state, &charged);
+        self.save(&record)
+    }
+
+    /// The dispatch ended without an answer. GitHub may have counted it, so the
+    /// charge stays; the slot does not.
+    pub fn abandon(&self, reservation: Reservation) -> io::Result<()> {
+        let (_lock, created) = lock_directory(&self.directory)?;
+        let mut record = self.record(created)?;
+        record.release(&reservation);
         self.save(&record)
     }
 
@@ -342,6 +382,38 @@ mod tests {
                 ledger: Ledger::at(root.clone(), "fixture-identity".into(), 100),
                 root,
             }
+        }
+    }
+    impl Fixture {
+        fn remaining(&self, name: &str) -> u64 {
+            self.ledger.snapshot().expect("state").buckets[name].remaining
+        }
+
+        fn observe(&self, name: &str, remaining: u64, reset: u64) {
+            let dispatch = self
+                .ledger
+                .reserve(name, true, false, 100)
+                .expect("dispatch");
+            let headers = format!(
+                "X-RateLimit-Resource: {name}\nX-RateLimit-Remaining: {remaining}\nX-RateLimit-Reset: {reset}"
+            );
+            self.ledger
+                .finish(dispatch, 200, &headers, b"{}", 100)
+                .expect("observed");
+        }
+
+        fn measure(&self, remaining: u64, reset: u64, meanwhile: impl FnOnce()) {
+            let measurement = self
+                .ledger
+                .reserve("core", true, true, 100)
+                .expect("measurements are always admitted");
+            meanwhile();
+            let body = format!(
+                r#"{{"resources":{{"core":{{"remaining":{remaining},"reset":{reset}}}}}}}"#
+            );
+            self.ledger
+                .finish(measurement, 200, "", body.as_bytes(), 100)
+                .expect("measured");
         }
     }
     impl Drop for Fixture {
@@ -433,21 +505,134 @@ mod tests {
                 .expect("essential slot"),
         );
         assert!(fixture.ledger.reserve("graphql", true, false, 100).is_err());
-        drop(pending); // Process exit/cancellation must not immediately free live work.
+        drop(pending); // This process still runs, so the work may be live.
         assert!(fixture.ledger.reserve("core", true, false, 279).is_err());
-        assert!(
-            fixture.ledger.reserve("core", true, false, 280).is_err(),
-            "expired unknown work creates cooldown"
-        );
         let fresh = fixture
             .ledger
-            .reserve("core", true, false, 340)
-            .expect("bounded recovery window elapsed");
+            .reserve("core", true, false, 280)
+            .expect("an ended lease frees its slot and pauses nobody");
         fixture
             .ledger
-            .cancel_before_dispatch(fresh, 340)
+            .cancel_before_dispatch(fresh, 280)
             .expect("complete");
     }
+    #[test]
+    fn a_lost_request_frees_its_slot_at_once_and_keeps_its_charge() {
+        let fixture = Fixture::new();
+        fixture.observe("core", 200, 1000);
+        for _ in 0..8 {
+            let lost = fixture
+                .ledger
+                .reserve("core", true, false, 100)
+                .expect("no slot is held and no cooldown starts");
+            fixture.ledger.abandon(lost).expect("lost reply");
+        }
+        let state = fixture.ledger.snapshot().expect("state");
+        assert_eq!(state.blocked_until, 0);
+        assert_eq!(state.buckets["core"].remaining, 192);
+    }
+
+    #[test]
+    fn slots_of_a_dead_process_are_free_without_a_cooldown() {
+        let fixture = Fixture::new();
+        for category in ["core", "graphql", "search"] {
+            drop(fixture.ledger.reserve(category, false, false, 100));
+        }
+        assert!(fixture.ledger.reserve("core", false, false, 100).is_err());
+        let mut record = fixture.ledger.load().expect("record");
+        for pending in &mut record.pending {
+            pending
+                .owner
+                .as_mut()
+                .expect("owner recorded")
+                .replaced_for_test();
+        }
+        fixture.ledger.save(&record).expect("dead owners");
+        assert!(fixture.ledger.reserve("core", false, false, 100).is_ok());
+        assert_eq!(fixture.ledger.snapshot().expect("state").blocked_until, 0);
+    }
+
+    #[test]
+    fn an_answer_after_its_lease_still_counts() {
+        let fixture = Fixture::new();
+        let slow = fixture
+            .ledger
+            .reserve("core", false, false, 100)
+            .expect("dispatch");
+        let next = fixture
+            .ledger
+            .reserve("core", false, false, 400)
+            .expect("lease ended");
+        fixture.ledger.abandon(next).expect("release");
+        assert!(
+            fixture
+                .ledger
+                .finish(slow, 429, "Retry-After: 120", b"{}", 401)
+                .expect("late answer"),
+            "a real throttle is honoured however late it arrives"
+        );
+        assert!(fixture.ledger.reserve("core", true, false, 402).is_err());
+    }
+
+    #[test]
+    fn unknown_reads_charge_no_bucket() {
+        let fixture = Fixture::new();
+        fixture.observe("core", 200, 1000);
+        fixture.observe("code_search", 0, 1000);
+        for _ in 0..5 {
+            let opaque = fixture
+                .ledger
+                .reserve("unknown", false, false, 100)
+                .expect("code search cannot stop it");
+            fixture
+                .ledger
+                .finish(opaque, 0, "", &[], 100)
+                .expect("no provider headers");
+        }
+        let state = fixture.ledger.snapshot().expect("state");
+        assert_eq!(state.buckets["core"].remaining, 200);
+    }
+
+    #[test]
+    fn a_measurement_corrects_a_false_exhaustion_but_not_a_real_one() {
+        let fixture = Fixture::new();
+        fixture.observe("core", 0, 1000);
+        assert!(fixture.ledger.reserve("core", true, false, 100).is_err());
+        fixture.measure(4457, 1000, || ());
+        assert_eq!(fixture.remaining("core"), 4457);
+        // GitHub's own zero stays a zero.
+        fixture.measure(0, 1000, || ());
+        assert!(fixture.ledger.reserve("core", true, false, 100).is_err());
+        // Nor does a measurement end a cooldown that GitHub asked for.
+        let throttled = fixture
+            .ledger
+            .reserve("graphql", true, false, 100)
+            .expect("other bucket");
+        fixture
+            .ledger
+            .finish(throttled, 429, "Retry-After: 120", b"{}", 100)
+            .expect("throttled");
+        fixture.measure(5000, 1000, || ());
+        assert!(fixture.ledger.reserve("core", true, false, 219).is_err());
+        assert!(fixture.ledger.reserve("core", true, false, 220).is_ok());
+    }
+
+    #[test]
+    fn a_measurement_overtaken_by_newer_usage_cannot_raise_the_estimate() {
+        let fixture = Fixture::new();
+        fixture.observe("core", 500, 1000);
+        fixture.measure(500, 1000, || fixture.observe("core", 300, 1000));
+        assert_eq!(fixture.remaining("core"), 300);
+        // Work still in flight may be missing from GitHub's count.
+        let live = fixture
+            .ledger
+            .reserve("core", false, false, 100)
+            .expect("in flight");
+        fixture.measure(400, 1000, || ());
+        assert_eq!(fixture.remaining("core"), 399);
+        fixture.ledger.abandon(live).expect("release");
+    }
+
     #[test]
     fn corrupt_missing_or_wrong_identity_state_never_resets_policy_silently() {
         let fixture = Fixture::new();

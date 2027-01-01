@@ -7,6 +7,7 @@
 //! Resolving never restores the old cache: it starts a new epoch, so nothing
 //! read before or during the write is served again, whatever the write did.
 
+use crate::owner::{Liveness, Process};
 use crate::platform;
 use prost::Message;
 use std::fs::{File, OpenOptions};
@@ -17,8 +18,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const VERSION: u32 = 1;
 const MAX_RECORD: u64 = 16 * 1024;
 const MAX_WRITERS: usize = 128;
-/// Process keys are comparable only within one build's native encoding.
-const BUILD: &str = env!("CARGO_PKG_VERSION");
 /// How long an intent stays when nothing proves that its writer has stopped:
 /// it came from an older ghd, or the host will not identify the process.
 const UNPROVEN_SECONDS: u64 = 15 * 60;
@@ -55,59 +54,6 @@ struct Writer {
     /// The launcher first, then the command it started.
     #[prost(message, repeated, tag = "4")]
     processes: Vec<Process>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct Process {
-    #[prost(uint32, tag = "1")]
-    pid: u32,
-    #[prost(string, tag = "2")]
-    key: String,
-    #[prost(string, tag = "3")]
-    build: String,
-}
-
-/// Whether the host could tell, and if so whether the process is gone.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Liveness {
-    Running,
-    Exited,
-    Unknown,
-}
-
-fn digest(key: &str) -> String {
-    let mut digest = kernal_api::hash::blake3_bytes(key.as_bytes()).to_hex();
-    digest.truncate(16);
-    digest
-}
-
-impl Process {
-    fn capture(pid: u32) -> Self {
-        let key = match platform::process::instance_key(pid) {
-            Ok(Some(key)) => digest(&key),
-            // Unidentified: the PID alone cannot prove a later exit.
-            Ok(None) | Err(_) => String::new(),
-        };
-        Self {
-            pid,
-            key,
-            build: BUILD.into(),
-        }
-    }
-
-    fn liveness(&self) -> Liveness {
-        match platform::process::instance_key(self.pid) {
-            Ok(None) => Liveness::Exited,
-            Ok(Some(key)) if self.build == BUILD && !self.key.is_empty() => {
-                if digest(&key) == self.key {
-                    Liveness::Running
-                } else {
-                    Liveness::Exited
-                }
-            }
-            Ok(Some(_)) | Err(_) => Liveness::Unknown,
-        }
-    }
 }
 
 impl Writer {
@@ -514,7 +460,7 @@ mod tests {
         assert!(journal.epoch().is_err(), "both processes run");
         let mut record = journal.record().expect("record");
         for process in &mut record.writers[0].processes {
-            process.key = digest("another process that had this PID");
+            process.replaced_for_test();
         }
         journal.save(&record).expect("stale owner");
         assert!(journal.epoch().is_ok());
@@ -526,7 +472,7 @@ mod tests {
         let journal = &fixture.0;
         drop(journal.begin().expect("intent"));
         let mut record = journal.record().expect("record");
-        record.writers[0].processes[0].key = digest("gone");
+        record.writers[0].processes[0].replaced_for_test();
         let since = record.writers[0].since;
         journal.save(&record).expect("dead launcher");
         assert!(journal.epoch_at(since + 1).is_err());

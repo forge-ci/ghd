@@ -306,6 +306,16 @@ impl Drop for Dispatch {
         if self.started && !self.completed {
             self.control.event(&self.who, Event::Uncertain);
         }
+        // Whoever held this has stopped: a canceled request closed its
+        // connection, and a child's owner reaps it first. Freeing the slot is
+        // best effort here, because the lease frees it in the end.
+        if let Some(reservation) = self.reservation.take() {
+            let _ = if self.started {
+                self.control.ledger.abandon(reservation)
+            } else {
+                now().and_then(|now| self.control.ledger.cancel_before_dispatch(reservation, now))
+            };
+        }
     }
 }
 
@@ -327,4 +337,41 @@ pub(crate) async fn cancel(dispatch: Dispatch) -> io::Result<()> {
     async_engine::launch_blocking(move || dispatch.cancel())
         .await
         .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[expect(
+        deprecated,
+        reason = "test drives bounded futures on a dedicated test runtime"
+    )]
+    #[test]
+    fn lost_requests_leave_every_slot_free_and_start_no_cooldown() {
+        let directory =
+            std::env::temp_dir().join(format!("ghd-lost-request-{}", std::process::id()));
+        assert!(!directory.exists(), "test owns a fresh directory");
+        let control = Control::at(directory.clone(), "lost-fixture".into(), 0);
+        let runtime = async_engine::RuntimeBuilder::multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let results: Vec<_> = runtime.run(async {
+            let mut results = Vec::new();
+            for started in [true, false, true, false, true, false] {
+                let dispatch = control.enter("core", false, false, Event::Http).await;
+                results.push(dispatch.map(|mut dispatch| {
+                    if started {
+                        dispatch.start();
+                    }
+                }));
+            }
+            results
+        });
+        let blocked = control.stats().expect("stats").blocked_until;
+        std::fs::remove_dir_all(directory).expect("clean fixture");
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        assert_eq!(blocked, 0);
+    }
 }
