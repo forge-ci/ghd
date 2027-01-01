@@ -231,10 +231,12 @@ jobs:
     steps:
       - name: Select Dell or hosted runner
         id: select
-        uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8  # ci-lint: allow GEN-040 legacy signal pool-select config predating onboarded-labels/id-token
+        uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8  # ci-lint: allow GEN-040 signal capacity probe without an id-token or runner token
         with:
           source: signal
           labels: ${{ vars.FORGE_POOL_LABELS || '["self-hosted","forge-pool","linux","x64"]' }}
+          # Without this, pool-select refuses the pool and every job runs hosted.
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS || '["self-hosted","forge-pool","linux","x64"]' }}
           fallback: ubuntu-24.04
 
   fast:
@@ -477,17 +479,9 @@ jobs:
       # runs rustfmt, Clippy + Dylint across every `[workspace.metadata.soldr].targets`
       # triple, and built-in Python lint (`python` step: pyrighter, ruff check
       # with I, ruff format --check).
-      - name: Install aarch64 Linux cross gcc (ring's C build)
-        run: python3 ci/install_cross_gcc.py
-
       - name: Soldr lint (fmt + clippy + cross-target dylint + GATE-020 Python checks)
-        # Linux TLS is rustls (ghd-daemon's manifest), whose `ring` build
-        # script compiles C even under a check-only pass; the aarch64 Linux
-        # pass needs a real cross gcc (installed above). macOS/Windows use
-        # native TLS and compile no C.
-        env:
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_musl: aarch64-linux-gnu-gcc
+        # `ring` (Linux rustls) compiles C even under a check-only pass; soldr
+        # supplies the glibc and musl cross compilers, so none is installed.
         run: soldr lint rust --check --cross-dylint
 
   # Job id MUST be exactly "platform-build" (ci_lint gate's required-job-id
