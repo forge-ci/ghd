@@ -242,6 +242,11 @@ Failed checks include their names and URLs.
 `ghd wait pr` selects an explicit condition such as `--until merged`.
 `ghd wait run` waits for completion.
 
+Checks count as done or passed only when at least one check is registered, none
+is pending, and every workflow run for the head commit has finished. That
+includes optional checks. A PR without any CI therefore waits until its
+deadline. A failed check is reported at once, without waiting for the rest.
+
 Each invocation prints one JSON object and exits with one of these codes.
 
 | Exit code | Outcome |
