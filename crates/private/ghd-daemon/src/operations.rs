@@ -173,10 +173,6 @@ pub(crate) fn drain(state: &State) -> Response {
 /// that was asked for or is due because this program's file was replaced or
 /// another daemon took the endpoint. A wait is an active request, so neither
 /// way ever cuts one off.
-#[expect(
-    deprecated,
-    reason = "the handover signal is awaited for one bounded check interval"
-)]
 pub(crate) async fn supervise(state: Arc<State>, identity: Identity, idle: Option<Duration>) {
     let program = program_stamp();
     let step = idle.map_or(CHECK, |idle| idle.min(CHECK));

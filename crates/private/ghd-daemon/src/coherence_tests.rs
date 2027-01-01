@@ -366,3 +366,75 @@ fn http_200_graphql_rate_error_blocks_other_calls_before_write_intent() {
         );
     });
 }
+
+async fn post(port: u16, key: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    let client = http::Client::new(http::Limits::default()).expect("client");
+    let response = client
+        .execute(http::Request {
+            method: Method::Post,
+            url: &format!("http://127.0.0.1:{port}{path}"),
+            headers: &[("Authorization", "Bearer session"), ("X-Ghd-Identity", key)],
+            body,
+        })
+        .await
+        .expect("response");
+    let status = response.status();
+    (status, response.into_bytes().await.expect("bytes"))
+}
+
+#[expect(
+    deprecated,
+    reason = "test drives bounded futures on a dedicated test runtime"
+)]
+#[test]
+fn a_handover_answers_an_open_wait_before_the_daemon_exits() {
+    let runtime = RuntimeBuilder::multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.run(async {
+        let harness = Harness::start(false).await;
+        let identity =
+            Identity::from_token("github.com", "fixture-coherence".into()).expect("identity");
+        let supervisor = async_engine::launch(crate::operations::supervise(
+            Arc::clone(&harness.state),
+            identity,
+            None,
+        ));
+        let (port, key) = (harness.port, harness.key.clone());
+        let wait = ghd_core::proto::WaitRequest {
+            owner: "o".into(),
+            repo: "r".into(),
+            kind: "pr".into(),
+            id: 42,
+            until: "merged".into(),
+            timeout: 3,
+            signal_url: None,
+        }
+        .encode_to_vec();
+        let pending =
+            async_engine::launch(async move { post(port, &key, "/v1/wait", &wait).await });
+        async_engine::timeout(Duration::from_secs(5), harness.started.notified())
+            .await
+            .expect("the wait reached GitHub");
+        let (port, key) = (harness.port, harness.key.as_str());
+        assert_eq!(post(port, key, "/v1/admin/stop", &[]).await.0, 409);
+        assert_eq!(post(port, key, "/v1/admin/drain", &[]).await.0, 200);
+        let (status, body) = post(port, key, "/v1/graphql", &[]).await;
+        assert_eq!(status, 503, "a daemon that hands over takes nothing new");
+        assert_eq!(body, ghd_core::endpoint::STOPPING.as_bytes());
+        async_engine::sleep(Duration::from_secs(1)).await;
+        let shutdown = harness.state.lifecycle.shutdown.token();
+        assert!(!shutdown.is_cancelled(), "the open wait keeps it alive");
+        harness.release.notify_one();
+        let (status, answer) = pending.await.expect("pending wait");
+        let answer = String::from_utf8(answer).expect("text");
+        assert_eq!(status, 408, "{answer}");
+        assert!(answer.contains(r#""outcome":"timeout""#), "{answer}");
+        async_engine::timeout(Duration::from_secs(5), supervisor)
+            .await
+            .expect("the daemon ends once the wait is answered")
+            .expect("supervisor");
+        assert!(shutdown.is_cancelled());
+    });
+}
