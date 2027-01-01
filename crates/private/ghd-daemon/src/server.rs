@@ -23,8 +23,8 @@ use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 const DEFAULT_FRESH_FOR: Duration = Duration::from_secs(2);
@@ -191,7 +191,12 @@ pub(crate) async fn reading<T, F: Future<Output = T>>(
 )]
 pub fn run() -> io::Result<()> {
     let identity = ghd_core::identity::Identity::resolve(None)?;
-    let _owner = ghd_core::operations::custody(&identity, "owner")?;
+    let owner = ghd_core::operations::custody(&identity, "owner")?;
+    LazyLock::force(&crate::operations::PROGRAM);
+    let idle = match crate::retention::limit("GHD_IDLE_EXIT_MS", 30 * 60 * 1000)? {
+        0 => None,
+        millis => Some(Duration::from_millis(millis as u64)),
+    };
     let runtime = RuntimeBuilder::multi_thread().enable_all().build()?;
     runtime.run(async move {
         let server = Server::bind(
@@ -210,6 +215,17 @@ pub fn run() -> io::Result<()> {
         eprintln!("ghd daemon listening on 127.0.0.1:{port}");
         let lifecycle = Arc::clone(&state.lifecycle);
         let published = endpoint::read_for(&identity)?;
+        lifecycle.take_seat(crate::operations::Seat {
+            owner,
+            identity: identity.clone(),
+            published: published.clone(),
+        });
+        kernal_api::async_engine::launch(crate::operations::supervise(
+            Arc::clone(&state),
+            identity.clone(),
+            idle,
+        ))
+        .detach();
         let result = kernal_api::async_engine::cancellable(
             &lifecycle.shutdown.token(),
             server.serve(move |request| {
@@ -252,7 +268,10 @@ async fn route(state: &State, request: Request) -> Response {
         return text(403, "cross-origin writes are forbidden");
     }
     if request.path() == "/v1/admin/stop" && request.method() == "POST" {
-        return crate::operations::stop(state).await;
+        return crate::operations::stop(state);
+    }
+    if request.path() == "/v1/admin/drain" && request.method() == "POST" {
+        return crate::operations::drain(state);
     }
     let _active = match state.lifecycle.enter() {
         Ok(active) => active,

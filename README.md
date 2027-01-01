@@ -525,6 +525,20 @@ a private lock. Stop is authenticated, never signals a PID, rejects active
 requests/upstream workers, and waits for lifetime ownership release. Retry a
 busy stop once reads finish. `ghd daemon` still runs in the foreground.
 
+Restart does not wait for a busy daemon. The new daemon takes over at once, and
+the old one takes no new requests, finishes its running requests and waits, and
+then exits.
+
+An upgrade needs no restart. A daemon notices within a minute that its program
+file was replaced and hands over in the same way. A new daemon also asks the
+older ones that an upgrade left behind for the same credential to stop, and
+keeps asking until they are idle. ghd 0.3.2 and earlier do not hand over by
+themselves.
+
+A daemon also exits after 30 minutes without a request; the next command starts
+a new one. `GHD_IDLE_EXIT_MS` changes the time, and 0 turns it off, which suits
+a supervised service. A running request or wait is never cut off.
+
 `ghd cache stats` and `ghd cache keys` inspect the running daemon. Keys contain
 only namespace/digest identifiers, counts and accounted retained bytes.
 `ghd cache flush` advances the shared mutation generation, so active reads are
@@ -557,7 +571,7 @@ Set `GHD_CONFIG` to an absolute owner-private JSON file (at most 16 KiB):
 ```
 
 Supported keys are `GHD_FRESH_MS`, `GHD_CACHE_MAX_ENTRIES`,
-`GHD_CACHE_MAX_BYTES`, `GHD_RATE_RESERVE`, `GHD_CACHE_SETTLED_MS`,
+`GHD_CACHE_MAX_BYTES`, `GHD_RATE_RESERVE`, `GHD_CACHE_SETTLED_MS`, `GHD_IDLE_EXIT_MS`,
 `GHD_CACHE_DISK` (integer 0/1), and `GHD_CACHE_TTLS` (command/ms object).
 Other numeric settings require nonnegative integers. Unknown keys, invalid
 types and unreadable/non-private files fail explicitly. Environment settings

@@ -24,6 +24,12 @@ pub fn custody(identity: &Identity, role: &str) -> io::Result<File> {
             "invalid custody role",
         ));
     }
+    // A daemon of another protocol may still be serving a wait. It owns its own
+    // endpoint file, so it must not keep this one from starting.
+    let role = match role {
+        "owner" => endpoint::versioned(role),
+        _ => role.into(),
+    };
     crate::durable::lock_directory(&endpoint::directory(identity)?.join(role)).map(|(file, _)| file)
 }
 fn existing(identity: &Identity, method: &str, path: &str) -> io::Result<(u16, Vec<u8>)> {
@@ -53,8 +59,10 @@ pub fn run(args: &[&str]) -> io::Result<()> {
         [command @ ("start" | "restart" | "stop")] => {
             crate::config::validate()?;
             let _maintenance = maintenance(&identity)?;
-            if *command != "start" {
-                stop(&identity)?;
+            match *command {
+                "stop" => stop(&identity)?,
+                "restart" => hand_over(&identity)?,
+                _ => {}
             }
             if *command != "stop" {
                 client::start_daemon(&identity)?;
@@ -244,6 +252,25 @@ fn other_daemons(identity: &Identity) -> io::Result<Vec<Value>> {
     Ok(found)
 }
 
+/// Ask daemons of older protocols for this credential to stop. They refuse
+/// while they serve a request or a wait, so the caller asks again later.
+pub fn retire_older(identity: &Identity) -> io::Result<()> {
+    for path in entries(&endpoint::directory(identity)?)? {
+        let older = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("endpoint-p"))
+            .and_then(|protocol| protocol.parse::<u32>().ok())
+            .is_some_and(|protocol| protocol < endpoint::PROTOCOL);
+        if older
+            && let Ok(ep) = std::fs::read_to_string(&path).and_then(|text| endpoint::parse(&text))
+        {
+            let _ = client::send_existing(identity, &ep, "POST", "/v1/admin/stop", &[]);
+        }
+    }
+    Ok(())
+}
+
 fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = match std::fs::read_dir(directory) {
         Ok(entries) => entries
@@ -263,6 +290,15 @@ fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// Free the daemon's place at once; it finishes its requests and waits on its
+/// own. One that cannot do that is asked to stop, and refuses while it is busy.
+fn hand_over(identity: &Identity) -> io::Result<()> {
+    match existing(identity, "POST", "/v1/admin/drain") {
+        Ok((200, _)) => released(identity),
+        _ => stop(identity),
+    }
+}
+
 fn stop(identity: &Identity) -> io::Result<()> {
     match existing(identity, "POST", "/v1/admin/stop") {
         Ok((200, _)) => {}
@@ -279,6 +315,10 @@ fn stop(identity: &Identity) -> io::Result<()> {
             ) => {}
         Err(e) => return Err(e),
     }
+    released(identity)
+}
+
+fn released(identity: &Identity) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match custody(identity, "owner") {

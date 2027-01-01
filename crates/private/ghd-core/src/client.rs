@@ -99,11 +99,20 @@ fn call_once(
         && let Ok(stream) = TcpStream::connect(("127.0.0.1", endpoint.port))
     {
         // Once connected, any failure may follow dispatch. Never replay it.
-        let reply = send_connected(stream, &identity, &endpoint, method, path, body, timeout)?;
-        if reply.0 != 401 {
+        let reply = send_connected(
+            stream,
+            identity.key(),
+            &endpoint,
+            method,
+            path,
+            body,
+            timeout,
+        )?;
+        let stopping = reply.0 == 503 && reply.1 == endpoint::STOPPING.as_bytes();
+        if reply.0 != 401 && !stopping {
             return Ok(reply);
         }
-        // A 401 is rejected before routing and therefore safe to rediscover.
+        // Both are rejected before routing and therefore safe to rediscover.
     }
     send_existing_with_timeout(
         &identity,
@@ -146,7 +155,26 @@ fn send_existing_with_timeout(
     timeout: Duration,
 ) -> io::Result<(u16, Vec<u8>)> {
     let stream = TcpStream::connect(("127.0.0.1", ep.port))?;
-    send_connected(stream, identity, ep, method, path, body, timeout)
+    send_connected(stream, identity.key(), ep, method, path, body, timeout)
+}
+
+/// Whether a daemon still answers at an endpoint recorded for `identity_key`,
+/// whatever its protocol.
+pub(crate) fn answers(identity_key: &str, ep: &Endpoint) -> bool {
+    TcpStream::connect(("127.0.0.1", ep.port))
+        .and_then(|stream| {
+            let health = ("GET", "/v1/health");
+            send_connected(
+                stream,
+                identity_key,
+                ep,
+                health.0,
+                health.1,
+                &[],
+                READ_TIMEOUT,
+            )
+        })
+        .is_ok_and(|(status, _)| status == 200)
 }
 
 pub fn caller_key() -> io::Result<String> {
@@ -168,7 +196,7 @@ pub fn caller_key() -> io::Result<String> {
 
 fn send_connected(
     mut stream: TcpStream,
-    identity: &Identity,
+    identity_key: &str,
     ep: &Endpoint,
     method: &str,
     path: &str,
@@ -203,7 +231,7 @@ fn send_connected(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nX-Ghd-Identity: {}\r\nX-Ghd-Caller: {}\r\n{policy_header}\
          Content-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         ep.token,
-        identity.key(),
+        identity_key,
         caller_key()?,
         body.len()
     );

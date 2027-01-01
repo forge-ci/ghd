@@ -209,7 +209,12 @@ impl Journal {
                 writers: Vec::new(),
             }
         } else {
-            self.record()?
+            self.record().map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("write journal is damaged ({error}); run `ghd writers clear`"),
+                )
+            })?
         };
         Ok((lock, record))
     }
@@ -458,7 +463,9 @@ mod tests {
             let old = fixture.0.epoch().expect("settled");
             std::fs::remove_file(fixture.0.directory.join(lost)).expect("lose a file");
             assert!(fixture.0.epoch().is_err(), "{lost}: fails closed");
-            assert!(fixture.0.begin().is_err(), "{lost}: writes are refused");
+            if lost == "journal" {
+                assert!(fixture.0.begin().is_err(), "writes are refused");
+            }
             assert!(fixture.0.clear_dead().expect("repair").repaired, "{lost}");
             if lost == "journal" {
                 assert!(

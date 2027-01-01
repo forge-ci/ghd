@@ -36,7 +36,8 @@ pub fn validate(request: &GhReadRequest) -> io::Result<()> {
             "real gh changed; retry with its current executable",
         ));
     }
-    if std::fs::canonicalize(&request.program)? == std::env::current_exe()?.canonicalize()? {
+    let program = std::fs::canonicalize(&request.program)?;
+    if crate::operations::PROGRAM.as_ref() == Some(&program) {
         return Err(io::Error::other("real gh resolves recursively to ghd"));
     }
     let mut seen = BTreeSet::new();

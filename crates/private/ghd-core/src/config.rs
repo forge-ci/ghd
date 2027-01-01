@@ -24,6 +24,7 @@ pub fn parse(bytes: &[u8]) -> io::Result<BTreeMap<String, String>> {
                 EnvKey::GhdFreshMs
                     | EnvKey::GhdCacheMaxEntries
                     | EnvKey::GhdCacheMaxBytes
+                    | EnvKey::GhdIdleExitMs
                     | EnvKey::GhdRateReserve
                     | EnvKey::GhdCacheSettledMs
                     | EnvKey::GhdCacheDisk
@@ -79,6 +80,7 @@ pub fn validate() -> io::Result<()> {
         EnvKey::GhdFreshMs,
         EnvKey::GhdCacheMaxEntries,
         EnvKey::GhdCacheMaxBytes,
+        EnvKey::GhdIdleExitMs,
         EnvKey::GhdRateReserve,
         EnvKey::GhdCacheSettledMs,
         EnvKey::GhdCacheDisk,

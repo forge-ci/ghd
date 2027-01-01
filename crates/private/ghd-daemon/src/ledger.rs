@@ -344,7 +344,7 @@ fn explained(response: Response, outcome: &Mutex<Outcome>) -> Response {
     let refusal = outcome.lock().ok().and_then(|outcome| {
         outcome
             .refusal
-            .filter(|_| response.status() >= 400 || outcome.source == "refused")
+            .filter(|_| matches!(outcome.source.as_str(), "" | "refused"))
     });
     match refusal {
         Some(refusal) => response
