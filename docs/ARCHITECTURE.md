@@ -367,13 +367,20 @@ A 304 refunds only its own same-window reservation. Out-of-order observations
 cannot roll back a newer window. Successful introspection can observe other
 provider resource buckets without canceling an active secondary cooldown.
 
+Within one window the local estimate only falls, because answers can arrive out
+of order. A successful `rate_limit` measurement is the exception: it replaces
+the estimate, less the dispatches still in flight, unless another dispatch
+settled the same bucket after the measurement started.
+
 The daemon mirrors those limits with owned semaphores. Upstream HTTP requests
 have a 60-second total deadline; gh children have bounded output and a 60-second
-execution deadline. A canceled HTTP operation leaves its durable reservation;
-a blocking child's owner carries its process/governor permits until reaped.
-Expired unknown reservations cause a conservative sixty-second cooldown from
-their 180-second lease deadline. Explicit cancellation before known dispatch
-can finish its reservation. Actual dispatch is never replayed automatically.
+execution deadline. A canceled HTTP operation closes its connection and frees
+its reservation; a blocking child's owner carries its process/governor permits
+until reaped. The charge stays, since GitHub may have counted the request. A
+reservation names its daemon, so one left by a dead process is freed when the
+slots run out, and the 180-second lease covers the rest. None of these starts a
+cooldown: a lost request is not a rate signal, and a real throttle shows in the
+next answer. Actual dispatch is never replayed automatically.
 
 Essential admission precedes a GraphQL mutation's write intent, so a refused
 mutation does not leave a false uncertain-write fence. Accepted writes still

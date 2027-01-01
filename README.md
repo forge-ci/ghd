@@ -201,6 +201,12 @@ primary reset timestamps take precedence; missing hints use exponential
 backoff from 60 seconds, capped at one hour. Private governor state survives
 restart even when disk body caching is disabled. `rate_limit` remains fresh
 and may bypass budget/cooldown policy while still obeying physical capacity.
+Its answer replaces ghd's own estimate, so `ghd gh api rate_limit` corrects a
+bucket that looks empty but is not. It never ends a cooldown GitHub asked for.
+
+`gh` commands are charged to the bucket they spend, such as `core` for `run`
+and `graphql` for `pr view`. A command whose API is not known is charged to no
+bucket, and only an empty `core` or `graphql` bucket refuses it.
 
 Reservations coordinate daemon processes of the same credential identity. Each
 minimum dispatch reservation is an estimate; variable GraphQL costs, hidden gh
@@ -217,9 +223,10 @@ requests, cache hits, HTTP/gh dispatches, refusals and revalidations since this
 daemon started. Batch dispatches belong to the request that opened the batch.
 There are no per-caller caps or priority queues. Semaphore and custody waits
 are individually bounded; callers receive a busy error and choose whether to
-retry. Canceled native children keep capacity until reaped. Unresolved dispatch
-reservations last at most three minutes, followed by a one-minute conservative
-cooldown measured from that lease deadline; commands are never auto-replayed.
+retry. Canceled native children keep capacity until reaped. A request that ends
+without an answer frees its slot at once and keeps its charge, and nobody else
+has to wait. Slots of a dead daemon are freed by the next request that needs
+them. Commands are never auto-replayed.
 
 **`ghd api graphql`**
 - Takes gh's `-f` (string) and `-F` (typed, `@file`) fields and prints

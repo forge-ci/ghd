@@ -71,6 +71,8 @@ memory and the daemon spawn environment; they never enter paths or logs.
 `operation.rs` parses GraphQL operation selection. `compat.rs` owns real-gh
 lookup, argument/stream forwarding and conservative command classification.
 `coherence.rs` fences cached reads through a cross-process protobuf journal.
+`owner.rs` names the process behind a journal or governor record by PID and
+creation key, so a dead one can be released without trusting a reused PID.
 A pre-dispatch intent lasts until its processes exit or its lease ends; its
 presence prevents a restart from restoring stale cache authority, and
 resolving it starts a new generation. A connected

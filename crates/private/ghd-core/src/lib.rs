@@ -29,6 +29,7 @@ pub mod graphql;
 pub mod identity;
 pub mod json_codec;
 pub mod operation;
+mod owner;
 pub mod proto;
 pub mod reads;
 pub mod relay;

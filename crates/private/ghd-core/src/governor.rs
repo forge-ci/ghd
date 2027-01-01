@@ -10,6 +10,9 @@ pub struct Budget {
     pub remaining: u64,
     #[prost(uint64, tag = "2")]
     pub reset: u64,
+    /// Newest operation ID issued when a dispatch last settled this bucket.
+    #[prost(uint64, tag = "3")]
+    pub settled: u64,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -67,6 +70,33 @@ pub fn rest_category(endpoint: &str) -> &'static str {
     } else {
         "core"
     }
+}
+
+/// The bucket a porcelain read spends. A command that mixes APIs, or whose API
+/// is not known here, is `unknown` and is charged to no bucket.
+pub fn porcelain_category(args: &[String]) -> &'static str {
+    let mut words = args.iter().map(String::as_str);
+    match (
+        words.next().unwrap_or_default(),
+        words.next().unwrap_or_default(),
+    ) {
+        ("api", endpoint) => rest_category(endpoint),
+        ("pr", "list" | "view" | "status" | "checks")
+        | ("issue", "list" | "view" | "status")
+        | ("repo", "list" | "view")
+        | ("label" | "gist" | "org", "list")
+        | ("project", _) => "graphql",
+        ("run" | "workflow" | "cache" | "secret" | "variable", _) | ("pr", "diff") => "core",
+        ("search", "code") => "code_search",
+        ("search", _) => "search",
+        _ => "unknown",
+    }
+}
+
+/// Whether an exhausted bucket stops a category. An unknown read can only
+/// spend the two general buckets, so a narrow one never stops it.
+fn governs(bucket: &str, category: &str) -> bool {
+    bucket == category || category == "unknown" && matches!(bucket, "core" | "graphql")
 }
 
 fn graphql_limited(body: &[u8]) -> bool {
@@ -127,7 +157,7 @@ impl State {
             return Err(Refusal::Cooldown(self.blocked_until));
         }
         for (name, budget) in &self.buckets {
-            if (name == category || category == "unknown")
+            if governs(name, category)
                 && budget.reset > now
                 && (budget.remaining == 0 || !essential && budget.remaining <= reserve)
             {
@@ -144,12 +174,24 @@ impl State {
             && (self.buckets.contains_key(name) || self.buckets.len() < 16)
             && self.buckets.get(name).is_none_or(|old| reset >= old.reset)
         {
-            self.buckets
-                .insert(name.into(), Budget { remaining, reset });
+            let settled = self.buckets.get(name).map_or(0, |old| old.settled);
+            self.buckets.insert(
+                name.into(),
+                Budget {
+                    remaining,
+                    reset,
+                    settled,
+                },
+            );
         }
     }
 
-    pub fn observe_resources(&mut self, body: &[u8]) {
+    /// A whole `rate_limit` answer: what GitHub itself counted, free of charge.
+    /// `outstanding` counts the dispatches it may not include yet.
+    ///
+    /// It replaces the local estimate, which can only drift down within a
+    /// window, unless another dispatch settled the bucket after `started`.
+    pub fn measure(&mut self, body: &[u8], started: u64, outstanding: impl Fn(&str) -> u64) {
         let Ok(top_map) = json_codec::parse_object(body) else {
             return;
         };
@@ -160,8 +202,20 @@ impl State {
             let Some(value) = ObjectReader::from_value(value) else {
                 continue;
             };
-            if let (Some(remaining), Some(reset)) = (value.u64("remaining"), value.u64("reset")) {
-                self.observe_budget(name, remaining, reset);
+            let (Some(remaining), Some(reset)) = (value.u64("remaining"), value.u64("reset"))
+            else {
+                continue;
+            };
+            let remaining = remaining.saturating_sub(outstanding(name));
+            match self.buckets.get_mut(name) {
+                Some(budget) if budget.settled < started => {
+                    budget.remaining = remaining;
+                    budget.reset = reset;
+                }
+                Some(budget) if budget.reset == reset => {
+                    budget.remaining = budget.remaining.min(remaining);
+                }
+                _ => self.observe_budget(name, remaining, reset),
             }
         }
     }
@@ -239,6 +293,39 @@ mod tests {
         state.buckets.get_mut("core").expect("bucket").remaining = 0;
         assert!(state.admit("core", true, 100, 100).is_err());
     }
+    #[test]
+    fn an_unknown_read_is_stopped_only_by_a_bucket_it_can_spend() {
+        let mut state = State::default();
+        for narrow in ["search", "code_search", "integration_manifest"] {
+            state.observe_budget(narrow, 0, 200);
+        }
+        assert!(state.admit("unknown", false, 0, 100).is_ok());
+        assert!(state.admit("search", true, 0, 100).is_err());
+        state.observe_budget("graphql", 0, 200);
+        assert_eq!(
+            state.admit("unknown", false, 0, 100),
+            Err(Refusal::Budget(200))
+        );
+        assert!(state.admit("core", false, 0, 100).is_ok());
+    }
+
+    #[test]
+    fn porcelain_reads_name_the_bucket_they_spend() {
+        for (words, bucket) in [
+            (["pr", "view"], "graphql"),
+            (["pr", "diff"], "core"),
+            (["run", "list"], "core"),
+            (["search", "code"], "code_search"),
+            (["search", "issues"], "search"),
+            (["api", "/search/issues?q=x"], "search"),
+            (["release", "view"], "unknown"),
+            (["ruleset", "check"], "unknown"),
+        ] {
+            assert_eq!(porcelain_category(&words.map(String::from)), bucket);
+        }
+        assert_eq!(porcelain_category(&[]), "unknown");
+    }
+
     #[test]
     fn throttling_differs_from_authorization_denial_and_honors_retry_dates() {
         let mut state = State::default();
