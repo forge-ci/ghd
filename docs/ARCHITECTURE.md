@@ -201,9 +201,13 @@ argument scan would infer. It contains no credentials, repository names or
 mutation payloads. Corrupt or unresolved records fail closed.
 
 Daemon reads check the journal, synchronize their cache generation and check
-again before returning bytes. A write clears PR and raw-query maps, and a
-pre-write in-flight result cannot become authoritative after the generation
-changes. The same generation travels with optional persistent records. A
+again before returning cached bytes. A new generation drops entries whose
+validator cannot vouch for every cached byte: PR entries (a REST ETag does not
+cover their GraphQL fields), raw queries and snapshots. Resource and REST
+entries carry the generation they were validated in and need a new validation
+in any later one. An in-flight result that a write overtakes is returned but
+not stored. While a write is active, or the journal is unreadable, reads take
+the same path as an explicit cache bypass. The same generation travels with optional persistent records. A
 snapshot captured before a stopped-daemon mutation cannot be relabeled with a
 new epoch. Restored bytes always require origin validation; this contract does
 not depend on treating directory publication as a power-loss transaction.
@@ -243,7 +247,7 @@ forced-terminal requests bypass cached CLI execution and are rejected by the
 read-only binding. They start with a cleared
 environment rather than inheriting the first daemon caller's output context.
 Every cache read checks the shared write epoch before and after publication;
-mutations invalidate PR, raw GraphQL and resource maps together.
+a mutation changes it for PR, raw GraphQL and resource maps together.
 
 The renderer serves the projected body on authenticated loopback HTTP and
 executes real gh's jq/template engine against that endpoint. Its random
@@ -268,8 +272,8 @@ context. No-store/wildcard-Vary responses cannot persist in the map, and
 no-cache/max-age policies constrain the short application freshness window.
 A 304 requires the matching retained validator/body; a 200 replaces them and a
 missing validator causes the next stale refresh to fetch the full body.
-The same generation fence clears the shared retention store and rejects old
-in-flight publications.
+The same generation fence covers the shared retention store and keeps old
+in-flight results out of it.
 
 Transformations run through the private local gh renderer on every read;
 canonical body sharing does not freeze time-dependent template output. Error
@@ -457,7 +461,7 @@ Dropped handlers are counted through a guard; detached upstream workers retain
 their existing permits until reaped.
 
 Flush advances the global journal through a completed intent, then clears
-local retained slots. Old requests cannot publish/return against that epoch;
+local retained slots. Old requests cannot publish against that epoch;
 other identities and durable bodies also observe the new generation. The
 operation does not remove outstanding intents or reset admission cooldown.
 Inspection emits namespace/digest keys, never raw query/credential/body data.
