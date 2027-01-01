@@ -430,7 +430,7 @@ jobs:
   pool-lint:
     name: Lease the lint runner
     needs: precheck
-    if: ${{ !cancelled() && needs.precheck.result == 'success' && fromJSON(needs.precheck.outputs.plan).run_dylint }}
+    if: ${{ !cancelled() && needs.precheck.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(needs.precheck.outputs.plan || '{}').run_dylint }}  # ci-lint: allow GEN-043 keeps fork pull requests off the self-hosted pool
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
@@ -447,7 +447,10 @@ jobs:
           source: lease
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
           lease-job: dylint
-          fallback: ubuntu-24.04
+          # The ledger declines pull-request leases (pull_request_not_allowed);
+          # a declined lease keeps the job on the Dell pool, as in kernal-api.
+          # Fork pull requests never reach this job, so they stay hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS || 'ubuntu-24.04' }}
 
   dylint:
     name: dylint [${{ fromJSON(needs.precheck.outputs.plan || '{}').dylint_digest }}]
