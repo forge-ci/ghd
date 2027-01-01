@@ -55,7 +55,7 @@ lanes = ["precheck", "fast"]
 
 [[gate.replay.jobs]]
 source-job = "ci-pre.yml:precheck"
-capture-outputs = ["cache_save", "fast_reused", "fast_suites_json"]
+capture-outputs = ["plan"]
 lanes = ["precheck", "fast"]
 
 [[gate.replay.jobs]]
@@ -76,7 +76,7 @@ lanes = ["fast"]
 
 [[gate.replay.jobs]]
 source-job = "ci.yml:pool"
-lanes = ["fast"]
+lanes = ["precheck", "fast"]
 
 [[gate.replay.jobs]]
 source-job = "ci.yml:fast"
